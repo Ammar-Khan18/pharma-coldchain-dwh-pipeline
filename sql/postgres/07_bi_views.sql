@@ -29,6 +29,7 @@ DROP VIEW IF EXISTS mart.v_channel_month          CASCADE;
 DROP VIEW IF EXISTS mart.v_hospital_forecast_month CASCADE;
 DROP VIEW IF EXISTS mart.v_medicine_movement      CASCADE;
 DROP VIEW IF EXISTS mart.v_refresh_status         CASCADE;
+DROP VIEW IF EXISTS mart.v_disease_demand_month  CASCADE;
 
 -- ---------------------------------------------------------------------
 -- v_kpi_latest_month  — headline cards for page 1 ("vs last month").
@@ -201,8 +202,75 @@ SELECT
 -- Grants — the read-only BI login can SELECT every view (and nothing else).
 -- ---------------------------------------------------------------------
 GRANT USAGE ON SCHEMA mart TO bi_reader;
+-- ---------------------------------------------------------------------
+-- v_disease_demand_month  - page 4: total hospital demand and its disease mix
+-- by month, disease category, hospital type and state.
+--
+-- Two-level aggregation on purpose. Pack quantities (forecast / consumed /
+-- unfulfilled) are additive, so they are summed straight through. The
+-- epidemiology columns are NOT: EstimatedDiseaseCases, DiseaseRelatedAdmissions
+-- and OutpatientEncounters describe a hospital-month-disease, and the fact grain
+-- is hospital x medicine x month, so they repeat on every medicine row of that
+-- disease. Summing them directly would multiply them by the medicine count.
+-- The inner CTE therefore takes MAX per (hospital, month, disease) to collapse
+-- those repeats, and only the outer query sums across hospitals. Same hazard the
+-- bed/occupancy columns carry in v_hospital_forecast_month.
+--
+-- disease_category comes from DimMedicine, reached on the fact's MedicineKey, so
+-- the SCD2 version in effect at the event is the one that classifies the row.
+-- ---------------------------------------------------------------------
+CREATE VIEW mart.v_disease_demand_month AS
+WITH per_hospital_disease AS (
+    SELECT
+        d."Year"                                AS yr,
+        d."Month"                               AS mo,
+        m."DiseaseCategory"                     AS disease_category,
+        m."ICD10Category"                       AS icd10_category,
+        h."HospitalType"                        AS hospital_type,
+        loc."State"                             AS state,
+        f."HospitalKey"                         AS hospital_key,
+        SUM(f."ForecastDemand")                 AS forecast_demand,
+        SUM(f."ConsumedQty")                    AS consumed,
+        SUM(f."UnfulfilledDemand")              AS unfulfilled_demand,
+        -- repeated per medicine: collapse, do not add
+        MAX(f."EstimatedDiseaseCases")          AS estimated_disease_cases,
+        MAX(f."DiseaseRelatedAdmissions")       AS disease_related_admissions,
+        MAX(f."OutpatientEncounters")           AS outpatient_encounters
+    FROM mart."FactHospitalDemand" f
+    JOIN mart."DimDate"     d   ON d."DateKey"     = f."DateKey"
+    JOIN mart."DimHospital" h   ON h."HospitalKey" = f."HospitalKey"
+    JOIN mart."DimMedicine" m   ON m."MedicineKey" = f."MedicineKey"
+    LEFT JOIN mart."DimLocation" loc ON loc."LocationKey" = h."LocationKey"
+    WHERE f."DateKey" <> -1
+      AND f."HospitalKey" <> -1
+      AND f."MedicineKey" <> -1
+      AND m."DiseaseCategory" IS NOT NULL
+    GROUP BY d."Year", d."Month", m."DiseaseCategory", m."ICD10Category",
+             h."HospitalType", loc."State", f."HospitalKey"
+)
+SELECT
+    (yr * 100 + mo)                                     AS month_key,
+    yr                                                   AS year,
+    mo                                                   AS month_number,
+    make_date(yr, mo, 1)                                AS month_start,
+    to_char(make_date(yr, mo, 1), 'Mon YYYY')           AS month_label,
+    disease_category,
+    icd10_category,
+    hospital_type,
+    state,
+    SUM(forecast_demand)                                AS forecast_demand,
+    SUM(consumed)                                       AS consumed,
+    SUM(unfulfilled_demand)                             AS unfulfilled_demand,
+    SUM(consumed) + SUM(unfulfilled_demand)             AS total_demand,
+    SUM(estimated_disease_cases)                        AS estimated_disease_cases,
+    SUM(disease_related_admissions)                     AS disease_related_admissions,
+    SUM(outpatient_encounters)                          AS outpatient_encounters
+FROM per_hospital_disease
+GROUP BY yr, mo, disease_category, icd10_category, hospital_type, state;
+
 GRANT SELECT ON mart.v_kpi_latest_month        TO bi_reader;
 GRANT SELECT ON mart.v_channel_month           TO bi_reader;
 GRANT SELECT ON mart.v_hospital_forecast_month TO bi_reader;
 GRANT SELECT ON mart.v_medicine_movement       TO bi_reader;
 GRANT SELECT ON mart.v_refresh_status          TO bi_reader;
+GRANT SELECT ON mart.v_disease_demand_month   TO bi_reader;
