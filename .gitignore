@@ -15,3 +15,7 @@ marts/partitions/
 
 # Power BI project (generated locally by powerbi/gen_pbip.py; embeds the WSL IP).
 /powerbi/
+
+# Milestone 2 BI report (PDF + dashboard screenshots). Built locally; the
+# deliverable gets copied to a deliverables folder when it is handed in.
+/docs/
