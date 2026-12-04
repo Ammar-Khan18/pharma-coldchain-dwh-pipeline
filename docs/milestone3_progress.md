@@ -103,6 +103,19 @@ texts that fit the sidebar, and the page-2 action list now shows only lots expir
 within 90 days (`Action Lots/Packs/Value` measures).
 Saved as `Milestone-3-Deliverables/ier_inventory.pbix` (copy in `bi/powerbi/`).
 
+Layout revision (same style as the SDI v5 report):
+- The bottom tables are now charts: stock status per warehouse (stacked column), the
+  90-day action list by medicine (stacked by bucket), FEFO WMS vs computed per
+  warehouse (clustered column), and packs shipped per plant by warehouse (stacked column).
+- The slicers moved into a FILTERS panel in the left sidebar. Category slicers are
+  checkbox lists with "Select all", so any number of values can be picked. PERIOD
+  (pages 3 and 4) is a date-range slider with from/to boxes.
+- The "How to read" box in the sidebar was removed.
+
+Then refreshed to the 2026-02 data (as of 28 Feb 2026: 828,815 packs, $1,780,971.94,
+2 stockouts, 1 at risk, $7,618 / 1,509 packs / 3 lots expiring ≤ 90 days, FEFO 96.42 / 50.46,
+601 batches, 94.1 % on time), matching `mart_ier.v_ier_kpi_latest`.
+
 Screenshots of the 4 pages: `Milestone-3-Deliverables/screenshots/ier_p1..p4_*.png`.
 
 ## 6. Grafana (Windows, portable 13.3.1)

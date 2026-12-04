@@ -111,7 +111,7 @@ SPEC = {
                "Each lot is placed in a bucket by DaysToExpiry on the latest snapshot. Value is "
                "packs × the batch's own cost per released pack (assumption: the other cost "
                "bases in the source give values about 3× higher). Most stock sits in the "
-               "> 90 days bucket; the action list is the 0-30 and 31-60 rows."),
+               "> 90 days bucket; the action list below shows only lots expiring within 90 days."),
         how="Cards and bucket chart: latest snapshot. Line: daily trend."),
     "page3": dict(
         title="FEFO Compliance per Warehouse",
@@ -120,7 +120,7 @@ SPEC = {
                ("COMPUTED COMPLIANCE %", FM, "FEFO Compliance % (computed)", "Hover FEFO Computed"),
                ("GAP (PERCENTAGE POINTS)", FM, "FEFO Gap pp", "Hover FEFO Gap"),
                ("LOT-DAYS WITH A CHOICE %", FM, "Applicable Share %", "Hover FEFO Applicable")],
-        slicers=[(FM, "warehouse_name", "WAREHOUSE"), (FM, "year", "YEAR")],
+        slicers=[(FM, "warehouse_name", "WAREHOUSE"), (FM, "month_start", "PERIOD")],
         rows_measure=(FM, "Rows Loaded P3"),
         story=("WHY TWO NUMBERS", "Same flag, different denominators",
                "The WMS flag is set on every lot-day, including days when only one lot of a "
@@ -136,7 +136,7 @@ SPEC = {
                ("PACKS SHIPPED", SM, "Shipped Packs", "Hover Shipped"),
                ("ON-TIME DELIVERY %", SM, "On Time %", "Hover On Time"),
                ("AVG LEAD TIME (DAYS)", SM, "Avg Lead Time Days", "Hover Lead Time")],
-        slicers=[(SM, "therapeutic_class", "THERAPEUTIC CLASS"), (SM, "year", "YEAR")],
+        slicers=[(SM, "therapeutic_class", "THERAPEUTIC CLASS"), (SM, "month_start", "PERIOD")],
         rows_measure=(SM, "Rows Loaded P4"),
         story=("READING THIS PAGE", "Two sides, never joined",
                "A released batch has no destination until a shipment line draws on it, so the "
@@ -171,34 +171,53 @@ def build_page(pid, display, idx):
         lk["visual"]["visualContainerObjects"]["visualLink"][0]["properties"]["navigationSection"] = S(opid)
         add(lk)
 
-    a = place(tpl("asof_bg"), "asof_bg", 16, 470, 188, 128, 1)
+    # --- filters: slicers live in the sidebar, in a panel styled like "DATA LOADED".
+    # Category slicers are checkbox lists (Select all / one / several); date slicers
+    # are a month-range timeline ("Between" mode: drag the start and end).
+    fp = place(tpl("asof_bg"), "filters_bg", 16, 300, 188, 284, 1)
+    set_text(fp, [{"textRuns": [run("FILTERS", 8, "#B9A59C", True)]}])
+    add(fp)
+    for j, (ent, column, label) in enumerate(sp["slicers"]):
+        s = place(tpl("slc_p1_month"), f"slc_{pid}_{j}", 22, 318 + j * 134, 176, 128, 5, 10 + j)
+        s["visual"]["query"]["queryState"]["Values"]["projections"] = [proj(ent, column, active=True)]
+        o = s["visual"]["objects"]
+        hp = o["header"][0]["properties"]
+        hp["text"] = S(label)
+        hp["fontColor"] = col("#B9A59C")
+        ip = o["items"][0]["properties"]
+        ip["fontColor"] = col("#EADBD3")
+        ip.pop("background", None)
+        ip["textSize"] = L("9D")
+        if column == "month_start":
+            o["data"] = [{"properties": {"mode": S("Between")}}]
+            o["date"] = [{"properties": {"fontColor": col("#EADBD3"), "textSize": L("9D")}}]
+            o["slider"] = [{"properties": {"color": col("#C8643B")}}]
+            o.pop("selection", None)
+        else:
+            o["data"] = [{"properties": {"mode": S("Basic")}}]
+            o["selection"] = [{"properties": {"strictSingleSelect": L("false"),
+                                              "singleSelect": L("false"),
+                                              "selectAllCheckboxEnabled": L("true")}}]
+        add(s)
+
+    # --- data loaded panel (under the filters) ----------------------------------
+    a = place(tpl("asof_bg"), "asof_bg", 16, 590, 188, 122, 1)
     set_text(a, [{"textRuns": [run("DATA LOADED", 8, "#B9A59C", True)]}])
     add(a)
-    for name, ent, meas, y, h, size in [("asof_val", K, "Snapshot As Of", 484, 38, "10D"),
-                                        ("rows_val", *sp["rows_measure"], 522, 34, "8D"),
-                                        ("refresh_val", RS, "Last Refresh", 554, 40, "8D")]:
+    for name, ent, meas, y, h, size in [("asof_val", K, "Snapshot As Of", 604, 38, "10D"),
+                                        ("rows_val", *sp["rows_measure"], 634, 38, "8D"),
+                                        ("refresh_val", RS, "Last Refresh", 664, 38, "8D")]:
         c = place(tpl("asof_val"), name, 22, y, 176, h, 3)
         c["visual"]["query"]["queryState"]["Values"]["projections"] = [proj(ent, meas, measure=True)]
         c["visual"]["objects"]["labels"][0]["properties"]["fontSize"] = L(size)
         alt(c, meas)
         add(c)
-    how = place(tpl("sb_howto"), "sb_howto", 16, 604, 188, 110, 2)
-    set_text(how, [{"textRuns": [run("How to read", 10, "#FFFFFF", True)]},
-                   {"textRuns": [run(sp["how"], 8, "#B9A59C")]}])
-    add(how)
 
-    # --- header ------------------------------------------------------------
-    sw = 170
-    sx = 1264 - 2 * sw - GAP
-    hdr = place(tpl("hdr_title"), "hdr_title", 238, 8, sx - GAP - 238, 78, 2)
+    # --- header (full width now that the slicers moved to the sidebar) ---------
+    hdr = place(tpl("hdr_title"), "hdr_title", 238, 8, 1026, 78, 2)
     set_text(hdr, [{"textRuns": [run(sp["title"], 22, "#2B1D18", font="Georgia")]},
                    {"textRuns": [run(sp["subtitle"], 10, "#6B5A53")]}])
     add(hdr)
-    for j, (ent, column, label) in enumerate(sp["slicers"]):
-        s = place(tpl("slc_p1_month"), f"slc_{pid}_{j}", sx + j * (sw + GAP), 18, sw, 62, 5, 10 + j)
-        s["visual"]["query"]["queryState"]["Values"]["projections"] = [proj(ent, column, active=True)]
-        s["visual"]["objects"]["header"][0]["properties"]["text"] = S(label)
-        add(s)
     add(place(tpl("hdr_rule"), "hdr_rule", 244, 90, 1020, 3, 2))
 
     # --- KPI cards (label shell + value + hover button) -----------------------
@@ -278,12 +297,10 @@ def body_visuals(pid):
             chart("lineChart", "line_stockout_days", ROW2, "Stockout days per day (dense warehouse × medicine aggregate)",
                   "Line chart: number of warehouse x medicine pairs with zero stock on each day.",
                   category=(SD, "snapshot_date"), ys=[(SD, "Stockout Days", "Stockout days")]),
-            table("tbl_wh_health", ROW3L, "Warehouse health (latest snapshot)",
-                  "Table: on-hand, utilisation and status counts per warehouse on the latest snapshot.",
-                  [(WH, "warehouse_name", False, "Warehouse"), (WH, "warehouse_city", False, "City"),
-                   (WH, "on_hand_packs", False, "On hand"), (WH, "utilisation_pct", False, "Util %"),
-                   (WH, "stockout_medicines", False, "Stockout"), (WH, "at_risk_medicines", False, "At risk"),
-                   (WH, "overstock_medicines", False, "Overstock")]),
+            chart("columnChart", "col_wh_status", ROW3L, "Stock status per warehouse (latest day, warehouse × medicine pairs)",
+                  "Stacked column chart: warehouse x medicine pairs per warehouse on the latest snapshot, split by stock status.",
+                  category=(SD, "warehouse_name"), series=(SD, "stock_status"),
+                  ys=[(SD, "Pairs (latest)", "Pairs")]),
             chart("clusteredBarChart", "bar_status", ROW3R, "Pairs by stock status (latest day)",
                   "Bar chart: warehouse x medicine pairs per stock status on the latest snapshot.",
                   category=(SD, "stock_status"), ys=[(SD, "Pairs (latest)", "Pairs")],
@@ -294,11 +311,11 @@ def body_visuals(pid):
             chart("lineChart", "line_var", ROW2, "Value expiring within 90 days, per snapshot day (USD)",
                   "Line chart: value at cost of stock expiring within 90 days on each snapshot day.",
                   category=(NE, "snapshot_date"), ys=[(NE, "Value At Risk 90d (by day)", "Value at risk")]),
-            table("tbl_near_expiry", ROW3L, "Action list: lots expiring within 90 days (latest snapshot)",
-                  "Table: lots, packs and value per medicine, warehouse and expiry bucket within 90 days on the latest snapshot.",
-                  [(NE, "medicine_name", False, "Medicine"), (NE, "warehouse_name", False, "Warehouse"),
-                   (NE, "expiry_bucket", False, "Bucket"), (NE, "Action Lots", True, "Lots"),
-                   (NE, "Action Packs", True, "Packs"), (NE, "Action Value", True, "Value $")]),
+            chart("columnChart", "col_action", ROW3L, "Action list: value expiring within 90 days, by medicine (latest snapshot)",
+                  "Stacked column chart: value at cost of lots expiring within 90 days per medicine, split by expiry bucket.",
+                  category=(NE, "medicine_name"), series=(NE, "expiry_bucket"),
+                  ys=[(NE, "Action Value", "Value at risk")],
+                  sort=(NE, "Action Value", True, "Descending")),
             chart("clusteredColumnChart", "col_bucket", ROW3R, "Packs by expiry bucket (latest snapshot)",
                   "Column chart: packs per expiry bucket on the latest snapshot, worst bucket first.",
                   category=(NE, "expiry_bucket"), ys=[(NE, "Packs (latest)", "Packs")],
@@ -311,14 +328,11 @@ def body_visuals(pid):
                   category=(FM, "month_start"),
                   ys=[(FM, "FEFO Compliance % (source)", "WMS flag %"),
                       (FM, "FEFO Compliance % (computed)", "Computed %")]),
-            table("tbl_fefo", ROW3L, "FEFO by warehouse",
-                  "Table: source and computed FEFO compliance, gap and violation packs per warehouse.",
-                  [(FM, "warehouse_name", False, "Warehouse"),
-                   (FM, "FEFO Compliance % (source)", True, "WMS %"),
-                   (FM, "FEFO Compliance % (computed)", True, "Computed %"),
-                   (FM, "FEFO Gap pp", True, "Gap pp"),
-                   (FM, "Applicable Lot Days", True, "Lot-days with a choice"),
-                   (FM, "FEFO Violation Packs", True, "Violation packs")]),
+            chart("clusteredColumnChart", "col_fefo_wh", ROW3L, "FEFO compliance by warehouse: WMS flag vs computed (%)",
+                  "Column chart: source and computed FEFO compliance percent per warehouse.",
+                  category=(FM, "warehouse_name"),
+                  ys=[(FM, "FEFO Compliance % (source)", "WMS flag %"),
+                      (FM, "FEFO Compliance % (computed)", "Computed %")]),
             chart("clusteredBarChart", "bar_fefo_viol", ROW3R, "Packs shipped out of FEFO order",
                   "Bar chart: packs that left a later-expiring lot while an earlier lot had stock, per warehouse.",
                   category=(FM, "warehouse_name"), ys=[(FM, "FEFO Violation Packs", "Violation packs")],
@@ -329,11 +343,11 @@ def body_visuals(pid):
               "Line chart: packs released by manufacturing and packs shipped to warehouses per month.",
               category=(SM, "month_start"),
               ys=[(SM, "Released Packs", "Released"), (SM, "Shipped Packs", "Shipped")]),
-        table("tbl_plant", ROW3L, "Supply by plant",
-              "Table: batches, released and shipped packs, on-time percent and lead time per plant.",
-              [(SM, "plant_name", False, "Plant"), (SM, "Batches Released", True, "Batches"),
-               (SM, "Released Packs", True, "Released"), (SM, "Shipped Packs", True, "Shipped"),
-               (SM, "On Time %", True, "On time %"), (SM, "Avg Lead Time Days", True, "Lead time (d)")]),
+        chart("columnChart", "col_plant", ROW3L, "Packs shipped per plant, by destination warehouse",
+              "Stacked column chart: packs shipped from each manufacturing plant, split by destination warehouse.",
+              category=(SM, "plant_name"), series=(SM, "warehouse_name"),
+              ys=[(SM, "Shipped Packs", "Shipped packs")],
+              sort=(SM, "Shipped Packs", True, "Descending")),
         chart("clusteredBarChart", "bar_ontime_wh", ROW3R, "On-time delivery % by destination warehouse",
               "Bar chart: percent of shipment lines delivered on time, per destination warehouse.",
               category=(SM, "warehouse_name"), ys=[(SM, "On Time %", "On time %")],
