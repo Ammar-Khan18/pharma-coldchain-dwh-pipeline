@@ -1,7 +1,7 @@
 # Milestone 3 Report — Phase 2: Inventory, Expiry & Replenishment (IER) Data Mart
 
-**Intelligent Data Architectures, Fall 2026**
-Ammar Khan (ERP 29296) · Sumaiya Batool (ERP 29295) · Zainab Irfan (ERP 29091)
+**Intelligent Data Architectures, Fall 2026**  
+Ammar Khan (ERP 29296) · Sumaiya Batool (ERP 29295) · Zainab Irfan (ERP 29091)  
 Repository: `pharma-coldchain-dwh-pipeline`
 
 Phase 1 answered *what sells*. Phase 2 answers *what we are holding, what is about to expire,
@@ -151,7 +151,7 @@ publishes both, plus the applicable-day share, so the warehouse manager can see 
 ## 6 · Query optimisation and storage
 
 Four business questions, each written twice — once against the raw facts, once against a
-pre-aggregated table — with `verify_variants_match()` asserting both return **identical rows**
+pre-aggregated table — with `verify_variants_match()` asserting both return **the same rows** (keys, counts and money exactly; floats within 0.011)
 before anything is timed. 5 repetitions each, logged to `meta.query_log`:
 
 | Widget | Raw (ms) | Aggregate (ms) | Speed-up |
@@ -229,7 +229,7 @@ tests passed on every load, and the quarantine grew by exactly one row per file 
 reproduces these numbers.
 
 [SCREENSHOT: Grafana — IER Batch Ingestion dashboard after both refreshes]
-[SCREENSHOT: Power BI — IER Operations, page 1 (Stock Health)]
+![Power BI — IER report, page 1 (Stock Health), baseline snapshot 31 Dec 2025](screenshots/ier_p1_stock_health.png)
 
 ---
 
