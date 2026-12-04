@@ -92,10 +92,12 @@ ingestion = dashboard(
               f"FROM meta.batch_log WHERE {IE};",
               0, 8, 6, 6, unit="percent", opts=STAT),
         panel(4, "stat", "Rows in the IER ODS",
-              "Live row counts of the three Phase-2 ODS tables (append-only).",
-              "SELECT (SELECT count(*) FROM ods.manufacturing)\n"
-              "     + (SELECT count(*) FROM ods.manufacturer_delivery)\n"
-              "     + (SELECT count(*) FROM ods.warehouse) AS ods_rows;",
+              "Rows in the three Phase-2 ODS tables. The ODS is append-only, so this is "
+              "the sum of every successful IER load in meta.batch_log (bi_reader has no "
+              "access to ods by design - see sql/postgres/00_bi_access.sql).",
+              "SELECT coalesce(sum(rows_loaded), 0) AS ods_rows\n"
+              f"FROM meta.batch_log WHERE status='SUCCESS' AND {IE}\n"
+              "  AND target_table IN ('ods.manufacturing','ods.manufacturer_delivery','ods.warehouse');",
               6, 8, 6, 6, opts=STAT),
         panel(5, "table", "Generated refreshes (02 / 03 / 04)",
               "meta.generation_log, mart='ier': what the generator produced per period.",
@@ -151,12 +153,13 @@ quality = dashboard(
               "GROUP BY rule_id, rule_action ORDER BY rule_id;",
               0, 5, 12, 11),
         panel(6, "table", "Rejected rows by source and rule",
-              "ods.rejected_rows for the Phase-2 sources: what was quarantined and why.",
-              "SELECT source_table AS \"source\", rule_id AS \"rule\", count(*) AS \"rows\",\n"
-              "       max(reason) AS \"reason\"\n"
-              "FROM ods.rejected_rows\n"
-              "WHERE source_table IN ('ods.manufacturing','ods.manufacturer_delivery','ods.warehouse')\n"
-              "GROUP BY source_table, rule_id ORDER BY count(*) DESC;",
+              "Rows that failed a rule, per source file and rule, across all IER runs "
+              "(meta.dq_log; the rejected rows themselves stay in ods.rejected_rows, "
+              "which bi_reader cannot read by design). Empty means nothing was rejected.",
+              "SELECT source_file AS \"source\", rule_id AS \"rule\", rule_action AS \"action\",\n"
+              "       sum(rows_failed) AS \"rows\", max(logged_at) AS \"last seen\"\n"
+              f"FROM meta.dq_log WHERE {IE} AND rows_failed > 0\n"
+              "GROUP BY source_file, rule_id, rule_action ORDER BY sum(rows_failed) DESC;",
               12, 5, 12, 11),
     ])
 

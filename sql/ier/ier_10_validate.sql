@@ -68,6 +68,17 @@ new_rows AS (
       -- quarantined (problem P26).
       AND NOT EXISTS (SELECT 1 FROM ier."FactManufacturingBatch" f
                       WHERE f."ManufacturingOrderID" = ranked."ManufacturingOrderID")
+      -- ...and not already quarantined by an earlier run. A rejected row never
+      -- reaches the fact, so without this it was re-rejected (and re-counted in
+      -- ods.rejected_rows / meta.dq_log) on EVERY later run - seen in the
+      -- 2026-02 rehearsal (problem P27). Matched on natural key + the ingest batch
+      -- that loaded the row, not on the key alone: B1 rows have an EMPTY key, and
+      -- matching '' alone would silently swallow every future empty-key row.
+      AND NOT EXISTS (SELECT 1 FROM pg.ods.rejected_rows r
+                      WHERE r.source_table = 'ods.manufacturing'
+                        AND r.natural_key = coalesce(ranked."ManufacturingOrderID", '')
+                        AND json_extract_string(r.raw_row, '$.etl_batch_id')
+                            = ranked.etl_batch_id)
 ),
 cast_cols AS (
     SELECT
@@ -175,6 +186,14 @@ new_rows AS (
                       WHERE f."ShipmentID" = ranked."ShipmentID"
                         AND CAST(f."ShipmentLineNumber" AS VARCHAR)
                             = ranked."ShipmentLineNumber")
+      -- not already quarantined by an earlier run (P27; see the 02 block above)
+      AND NOT EXISTS (SELECT 1 FROM pg.ods.rejected_rows r
+                      WHERE r.source_table = 'ods.manufacturer_delivery'
+                        AND r.natural_key = coalesce(ranked."ShipmentID", '') || '#'
+                            || coalesce(CAST(TRY_CAST(ranked."ShipmentLineNumber" AS INTEGER)
+                                             AS VARCHAR), '')
+                        AND json_extract_string(r.raw_row, '$.etl_batch_id')
+                            = ranked.etl_batch_id)
 ),
 cast_cols AS (
     SELECT
@@ -299,6 +318,12 @@ new_rows AS (
       -- reach rule W1 and be quarantined, not vanish from the candidate set.
       AND NOT EXISTS (SELECT 1 FROM ier."FactInventorySnapshot" f
                       WHERE f."InventorySnapshotID" = ranked."InventorySnapshotID")
+      -- not already quarantined by an earlier run (P27; see the 02 block above)
+      AND NOT EXISTS (SELECT 1 FROM pg.ods.rejected_rows r
+                      WHERE r.source_table = 'ods.warehouse'
+                        AND r.natural_key = coalesce(ranked."InventorySnapshotID", '')
+                        AND json_extract_string(r.raw_row, '$.etl_batch_id')
+                            = ranked.etl_batch_id)
 ),
 cast_cols AS (
     SELECT

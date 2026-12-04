@@ -63,6 +63,13 @@ PGUSER="${PGUSER:-ida_user}"
 DUCKDB_DIR="${DUCKDB_DIR:-$HOME/pipeline/marts}"
 DUCK="${DUCKDB_DIR}/sdi_mart.duckdb"
 VENV_PY="${VENV_PY:-$HOME/ida-project/.venv/bin/python}"
+# Machines with a different venv path: fall back to the python on PATH (the
+# activated venv), so the script does not die half-way at step 3.
+[ -x "$VENV_PY" ] || VENV_PY="$(command -v python3 || command -v python)"
+# Same env vars the DAGs read (scripts/airflow_env.sh sets them on machines whose
+# data lives outside ~/pipeline, e.g. /mnt/c/IDA-data).
+LANDING_DIR="${LANDING_DIR:-$HOME/pipeline/landing}"
+ARCHIVE_DIR="${ARCHIVE_DIR:-$HOME/pipeline/archive}"
 
 CONFIRM=0
 RESEED=0
@@ -167,7 +174,7 @@ rm -rf "${DUCKDB_DIR}/partitions/ier"
 echo "    removed ${DUCKDB_DIR}/partitions/ier"
 
 echo "=== 5/6  landing/ and archive/: only the 02 / 03 / 04 files"
-for dir in "$HOME/pipeline/landing" "$HOME/pipeline/archive"; do
+for dir in "$LANDING_DIR" "$ARCHIVE_DIR"; do
   [ -d "$dir" ] || continue
   n=0
   for f in "$dir"/02_manufacturing_data*.csv \

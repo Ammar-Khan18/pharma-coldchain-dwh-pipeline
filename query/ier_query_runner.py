@@ -119,6 +119,36 @@ def run_query(con, dsn: str, batch_id: str, spec: dict, variant: str) -> dict:
 # ---------------------------------------------------------------------------
 # tasks
 # ---------------------------------------------------------------------------
+# Floating-point columns (DOUBLE averages / ratios) may differ in the last printed
+# digit between the two variants: the base query averages depletion with a
+# self-join, the aggregate with a window function, and the different summation
+# order can move a value across a .xx5 rounding boundary (seen on refresh 2026-01:
+# avg_days_of_cover 397.73 vs 397.72). Keys, counts and DECIMAL money columns must
+# still match exactly; only Python floats get this tolerance.
+FLOAT_TOLERANCE = 0.011
+
+
+def _row_key(row: tuple) -> tuple:
+    """Sort key built from the non-float columns, so two rows that differ only in
+    float noise still line up when the two result sets are paired."""
+    return tuple(repr(v) for v in row if not isinstance(v, float))
+
+
+def _rows_match(base: list, agg: list) -> bool:
+    if len(base) != len(agg):
+        return False
+    for b, a in zip(sorted(base, key=_row_key), sorted(agg, key=_row_key)):
+        if len(b) != len(a):
+            return False
+        for x, y in zip(b, a):
+            if isinstance(x, float) and isinstance(y, float):
+                if abs(x - y) > FLOAT_TOLERANCE:
+                    return False
+            elif x != y:
+                return False
+    return True
+
+
 def verify_variants_match(duck_path: Path | None = None) -> dict:
     """Assert base and agg return IDENTICAL rows for every widget.
 
@@ -132,7 +162,7 @@ def verify_variants_match(duck_path: Path | None = None) -> dict:
         for spec in QUERIES:
             base = con.execute(_sql(spec["name"], "base")).fetchall()
             agg = con.execute(_sql(spec["name"], "agg")).fetchall()
-            same = sorted(map(repr, base)) == sorted(map(repr, agg))
+            same = _rows_match(base, agg)
             out[spec["name"]] = {"rows": len(base), "identical": same}
             if not same:
                 b, a = set(map(repr, base)), set(map(repr, agg))
