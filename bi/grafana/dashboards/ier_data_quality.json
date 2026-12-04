@@ -253,7 +253,7 @@
       "id": 6,
       "type": "table",
       "title": "Rejected rows by source and rule",
-      "description": "ods.rejected_rows for the Phase-2 sources: what was quarantined and why.",
+      "description": "Rows that failed a rule, per source file and rule, across all IER runs (meta.dq_log; the rejected rows themselves stay in ods.rejected_rows, which bi_reader cannot read by design). Empty means nothing was rejected.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "ida_postgres"
@@ -274,7 +274,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT source_table AS \"source\", rule_id AS \"rule\", count(*) AS \"rows\",\n       max(reason) AS \"reason\"\nFROM ods.rejected_rows\nWHERE source_table IN ('ods.manufacturing','ods.manufacturer_delivery','ods.warehouse')\nGROUP BY source_table, rule_id ORDER BY count(*) DESC;"
+          "rawSql": "SELECT source_file AS \"source\", rule_id AS \"rule\", rule_action AS \"action\",\n       sum(rows_failed) AS \"rows\", max(logged_at) AS \"last seen\"\nFROM meta.dq_log WHERE etl_batch_id LIKE 'ie%' AND rows_failed > 0\nGROUP BY source_file, rule_id, rule_action ORDER BY sum(rows_failed) DESC;"
         }
       ],
       "fieldConfig": {

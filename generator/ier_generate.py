@@ -359,8 +359,38 @@ def _state_from_csv(source_dir: Path) -> State:
     return st
 
 
+# The ODS is append-only and keeps the deliberately bad rows of earlier refreshes
+# (e.g. SnapshotDate '2026-13-45', rule W3). Carry-forward state must be built
+# from rows that PASSED validation only: in the 2026-02 rehearsal the month-13
+# row won max("SnapshotDate") and the generator crashed (problem P28); a bad row
+# that copies a real lot id would also be carried forward as an "open lot".
+# Rows are good if their dates parse and they are not in ods.rejected_rows
+# (matched on natural key + the ingest batch that loaded them, as in
+# sql/ier/ier_10_validate.sql). ID SEQUENCES still read every row, so new ids
+# never collide with a rejected one.
+def _good(table: str, key_sql: str, date_cols: tuple) -> str:
+    valid = " AND ".join(f"pg_input_is_valid(t.\"{c}\", 'date')" for c in date_cols)
+    return (f"(SELECT t.* FROM {table} t WHERE {valid} "
+            f"AND NOT EXISTS (SELECT 1 FROM ods.rejected_rows r "
+            f"WHERE r.source_table = '{table}' AND r.natural_key = {key_sql} "
+            f"AND r.raw_row->>'etl_batch_id' = t.etl_batch_id))")
+
+
+GOOD_WH = _good("ods.warehouse", "coalesce(t.\"InventorySnapshotID\", '')",
+                ("SnapshotDate", "BatchExpiryDate"))
+GOOD_DLV = _good("ods.manufacturer_delivery",
+                 "coalesce(t.\"ShipmentID\", '') || '#' || "
+                 "coalesce(CASE WHEN t.\"ShipmentLineNumber\" ~ '^[0-9]+$' "
+                 "THEN CAST(CAST(t.\"ShipmentLineNumber\" AS INT) AS TEXT) END, '')",
+                 ("ActualDeliveryDate",))
+GOOD_MFG = _good("ods.manufacturing", "coalesce(t.\"ManufacturingOrderID\", '')",
+                 ("ExpiryDate",))
+
+
 def _state_from_pg(cur) -> State:
-    """Read the sequences and the still-open lots from the ODS (append-only)."""
+    """Read the sequences and the still-open lots from the ODS (append-only).
+    Sequences come from every row; lots, dates and pending lines only from rows
+    that passed validation (see GOOD_WH above)."""
     st = State()
     st.source = "ods.manufacturing / ods.manufacturer_delivery / ods.warehouse"
     cur.execute('SELECT max(CAST(substr("ManufacturingOrderID", 9) AS BIGINT)) '
@@ -374,11 +404,11 @@ def _state_from_pg(cur) -> State:
     cur.execute('SELECT max(CAST(substr("WarehouseLotID", 7) AS BIGINT)) '
                 "       FILTER (WHERE \"WarehouseLotID\" ~ '^WHLOT-[0-9]+$'), "
                 '       max(CAST(substr("InventorySnapshotID", 5) AS BIGINT)) '
-                "       FILTER (WHERE \"InventorySnapshotID\" ~ '^INV-[0-9]+$'), "
-                '       max("SnapshotDate") '
-                "       FILTER (WHERE \"SnapshotDate\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$') "
+                "       FILTER (WHERE \"InventorySnapshotID\" ~ '^INV-[0-9]+$') "
                 'FROM ods.warehouse')
-    lot_mx, inv_mx, last_date = cur.fetchone()
+    lot_mx, inv_mx = cur.fetchone()
+    cur.execute(f'SELECT max(CAST("SnapshotDate" AS DATE))::text FROM {GOOD_WH} g')
+    last_date = cur.fetchone()[0]
     st.next_lot_seq = (lot_mx or 0) + 1
     st.next_snapshot_seq = (inv_mx or 0) + 1
     st.last_snapshot_date = _d(last_date) if last_date else None
@@ -386,16 +416,17 @@ def _state_from_pg(cur) -> State:
         return st
 
     cur.execute(
-        'WITH last AS ('
+        f'WITH good AS {GOOD_WH}, '
+        'last AS ('
         '  SELECT "WarehouseLotID", max("SnapshotDate") AS d '
-        '  FROM ods.warehouse GROUP BY 1), '
+        '  FROM good GROUP BY 1), '
         'rate AS ('
         '  SELECT "WarehouseLotID", '
         '         percentile_cont(0.5) WITHIN GROUP (ORDER BY CAST("ShippedQuantityPacks" AS INT)) AS r '
-        '  FROM ods.warehouse '
+        '  FROM good '
         '  WHERE "SnapshotDate" >= %s AND CAST("ShippedQuantityPacks" AS INT) > 0 '
         '  GROUP BY 1) '
-        'SELECT w.*, rate.r FROM ods.warehouse w '
+        'SELECT w.*, rate.r FROM good w '
         'JOIN last ON last."WarehouseLotID" = w."WarehouseLotID" AND last.d = w."SnapshotDate" '
         'LEFT JOIN rate ON rate."WarehouseLotID" = w."WarehouseLotID" '
         'WHERE CAST(w."ClosingQuantityPacks" AS INT) > 0 '
@@ -409,11 +440,11 @@ def _state_from_pg(cur) -> State:
 
     cur.execute(
         'SELECT d.*, m."ExpiryDate" AS "BatchExpiryDate" '
-        'FROM ods.manufacturer_delivery d '
+        f'FROM {GOOD_DLV} d '
         # one row per batch: the ODS is append-only and keeps rejected rows, so a
         # plain join here fanned every pending line out into two lots (P24).
         'JOIN (SELECT "ProductionBatchID", max("ExpiryDate") AS "ExpiryDate" '
-        '      FROM ods.manufacturing '
+        f'      FROM {GOOD_MFG} gm '
         '      WHERE "ManufacturingOrderID" IS NOT NULL '
         '        AND length("ManufacturingOrderID") > 0 '
         '      GROUP BY 1) m ON m."ProductionBatchID" = d."ProductionBatchID" '

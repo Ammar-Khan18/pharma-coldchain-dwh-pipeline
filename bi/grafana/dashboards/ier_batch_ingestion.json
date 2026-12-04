@@ -171,7 +171,7 @@
       "id": 4,
       "type": "stat",
       "title": "Rows in the IER ODS",
-      "description": "Live row counts of the three Phase-2 ODS tables (append-only).",
+      "description": "Rows in the three Phase-2 ODS tables. The ODS is append-only, so this is the sum of every successful IER load in meta.batch_log (bi_reader has no access to ods by design - see sql/postgres/00_bi_access.sql).",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "ida_postgres"
@@ -192,7 +192,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT (SELECT count(*) FROM ods.manufacturing)\n     + (SELECT count(*) FROM ods.manufacturer_delivery)\n     + (SELECT count(*) FROM ods.warehouse) AS ods_rows;"
+          "rawSql": "SELECT coalesce(sum(rows_loaded), 0) AS ods_rows\nFROM meta.batch_log WHERE status='SUCCESS' AND etl_batch_id LIKE 'ie%'\n  AND target_table IN ('ods.manufacturing','ods.manufacturer_delivery','ods.warehouse');"
         }
       ],
       "fieldConfig": {
