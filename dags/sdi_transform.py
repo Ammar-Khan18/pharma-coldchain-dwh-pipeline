@@ -45,6 +45,15 @@ from ida_dag_utils import pipeline_run_failure  # noqa: E402
 DAG_ID = "sdi_transform"
 PHASE = "P1_SDI"
 
+# Milestone 3, decision D9: the DuckDB mart file is now shared by Phase 1
+# (schema sdi) and Phase 2 (schema ier), and DuckDB takes ONE writer at a time.
+# Every task here that opens that file runs in the Airflow pool `duckdb_writer`,
+# which has a single slot, and so does every DuckDB task in ier_transform - so
+# an SDI run and an IER run queue instead of colliding. Nothing else about this
+# DAG changed; the SQL, the order and the results are identical.
+#   airflow pools set duckdb_writer 1 "single-writer lock for the DuckDB mart file"
+POOL = "duckdb_writer"
+
 # Absolute seed directory ($HOME/pipeline/sql/seeds); no hard-coded username.
 SEED_DIR = Path(os.environ.get("IDA_SEED_DIR", Path.home() / "pipeline" / "sql" / "seeds"))
 
@@ -117,7 +126,7 @@ def sdi_transform():
         print(f"start_run: etl_batch_id={etl_batch_id}")
         return etl_batch_id
 
-    @task
+    @task(pool=POOL)
     def validate(etl_batch_id: str) -> dict:
         con = _open(etl_batch_id)
         try:
@@ -134,35 +143,35 @@ def sdi_transform():
         print(f"validate: {result}")
         return result
 
-    @task
+    @task(pool=POOL)
     def build_dim_date(etl_batch_id: str) -> None:
         _run(etl_batch_id, "sdi_21_dim_date.sql"); print("build_dim_date: done")
 
-    @task
+    @task(pool=POOL)
     def build_dim_medicine(etl_batch_id: str) -> None:
         _run(etl_batch_id, "sdi_22_dim_medicine.sql"); print("build_dim_medicine: SCD2 upserted")
 
-    @task
+    @task(pool=POOL)
     def build_dim_location(etl_batch_id: str) -> None:
         _run(etl_batch_id, "sdi_23_dim_location.sql"); print("build_dim_location: done")
 
-    @task
+    @task(pool=POOL)
     def build_dim_pharmacy(etl_batch_id: str) -> None:
         _run(etl_batch_id, "sdi_24_dim_pharmacy.sql"); print("build_dim_pharmacy: done")
 
-    @task
+    @task(pool=POOL)
     def build_dim_hospital(etl_batch_id: str) -> None:
         _run(etl_batch_id, "sdi_25_dim_hospital.sql"); print("build_dim_hospital: done")
 
-    @task
+    @task(pool=POOL)
     def build_fact_sales(etl_batch_id: str) -> None:
         _run(etl_batch_id, "sdi_31_fact_sales.sql"); print("build_fact_sales: appended")
 
-    @task
+    @task(pool=POOL)
     def build_fact_demand(etl_batch_id: str) -> None:
         _run(etl_batch_id, "sdi_32_fact_demand.sql"); print("build_fact_demand: appended")
 
-    @task
+    @task(pool=POOL)
     def data_tests(etl_batch_id: str) -> None:
         con = _open(etl_batch_id)
         try:
@@ -179,7 +188,7 @@ def sdi_transform():
             raise ValueError(f"data tests failed: {failed}")
         print(f"data_tests: all {len(rows)} tests passed")
 
-    @task
+    @task(pool=POOL)
     def checkpoint_duck(etl_batch_id: str) -> None:
         """CHECKPOINT the DuckDB mart so the WAL is folded into the main file at the
         end of every transform (keeps the file consolidated between runs)."""
@@ -190,7 +199,7 @@ def sdi_transform():
             con.close()
         print("checkpoint_duck: DuckDB checkpointed")
 
-    @task
+    @task(pool=POOL)
     def publish_to_mart() -> list:
         out = publish_mart.publish(duckdb_path=_duck_path(), pg_dsn=_pg_dsn())
         for r in out:

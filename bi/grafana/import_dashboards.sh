@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Import the Phase-1 SDI dashboards into Grafana via its HTTP API.
+# Import every dashboard in bi/grafana/dashboards into Grafana via its HTTP API.
+# That is both phases: the four Phase-1 SDI dashboards and the five Phase-2 IER
+# ones (tools/build_ier_grafana.py generates the IER JSON). Each is upserted by
+# uid, so re-running is safe.
 # Reads admin credentials from the environment — the password is NEVER hard-coded:
 #   export GRAFANA_USER=admin
 #   export GRAFANA_PASSWORD='<your admin password>'

@@ -1,16 +1,23 @@
 """
-file_watcher.py  —  the spec's "automated file-watcher" for Phase 1 ingestion.
+file_watcher.py  —  the spec's "automated file-watcher" for batch ingestion.
 
 Watches LANDING_DIR. The moment a *.csv file finishes landing there, it triggers
-the `sdi_ingest` Airflow DAG for that file (via the airflow CLI), passing the
-file name in the run conf. That is the whole point of the landing zone: drop a
-file in, the pipeline picks it up on its own — no manual trigger.
+the right ingestion DAG for that file (via the airflow CLI), passing the file
+name in the run conf. That is the whole point of the landing zone: drop a file
+in, the pipeline picks it up on its own — no manual trigger.
+
+ROUTING (Phase 2 added this)
+    The landing zone is shared by both marts, so the watcher asks
+    ingestion/ingest_api.py which mart owns the file and triggers that mart's DAG:
+        01 / 05 / 06  ->  sdi_ingest   (Phase 1, Sales & Demand)
+        02 / 03 / 04  ->  ier_ingest   (Phase 2, Inventory / Expiry / Replenishment)
+        anything else ->  ignored, with a log line (never an error)
 
 HOW A DROP BECOMES A RUN
     new file in LANDING_DIR
       -> wait until its size stops changing (so we never trigger on a half-copied
          200 MB file)
-      -> airflow dags trigger sdi_ingest --conf '{"files": ["<name>"]}'
+      -> airflow dags trigger <sdi_ingest|ier_ingest> --conf '{"files": ["<name>"]}'
       -> the DAG COPYs it into ODS and archives it (moving it OUT of LANDING_DIR).
 
 RUN IT (Ubuntu/WSL, venv active):
@@ -45,7 +52,13 @@ from watchdog.observers import Observer
 from watchdog.observers.polling import PollingObserver
 
 LANDING_DIR = Path(os.environ.get("LANDING_DIR", str(Path.home() / "pipeline" / "landing")))
-DAG_ID = "sdi_ingest"
+
+# Which ingestion DAG serves which mart. The mart itself is decided by
+# ingest_api.SOURCE_MAP, so adding a source file later needs no change here.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ingest_api import mart_of  # noqa: E402
+
+DAG_FOR_MART = {"sdi": "sdi_ingest", "ier": "ier_ingest"}
 
 
 def _airflow_bin() -> str:
@@ -81,13 +94,20 @@ def _wait_until_stable(path: Path, quiet_seconds: float = 2.0, timeout: float = 
 
 
 def _trigger(path: Path) -> None:
+    mart = mart_of(path)
+    dag_id = DAG_FOR_MART.get(mart)
+    if dag_id is None:
+        print(f"[watcher] {path.name} is not a recognised source file; ignored.", flush=True)
+        return
     conf = json.dumps({"files": [path.name]})
-    cmd = [_airflow_bin(), "dags", "trigger", DAG_ID, "--conf", conf]
-    print(f"[watcher] {path.name} settled -> triggering {DAG_ID} ({conf})", flush=True)
+    cmd = [_airflow_bin(), "dags", "trigger", dag_id, "--conf", conf]
+    print(f"[watcher] {path.name} settled (mart={mart}) -> triggering {dag_id} ({conf})",
+          flush=True)
     try:
         subprocess.run(cmd, check=True)
     except subprocess.CalledProcessError as exc:
-        print(f"[watcher] ERROR: trigger failed for {path.name}: {exc}", file=sys.stderr, flush=True)
+        print(f"[watcher] ERROR: trigger failed for {path.name}: {exc}", file=sys.stderr,
+              flush=True)
 
 
 class _LandingHandler(FileSystemEventHandler):

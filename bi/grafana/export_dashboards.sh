@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Export the Phase-1 SDI dashboards FROM a running Grafana back into
+# Export the dashboards FROM a running Grafana back into
 # bi/grafana/dashboards/*.json (the inverse of import_dashboards.sh).
 # Use this after editing a dashboard in the Grafana UI so the repo copy matches.
 #
@@ -23,7 +23,17 @@ declare -A DASHBOARDS=(
   [sdi-data-quality]=sdi_data_quality.json
   [sdi-query-performance]=sdi_query_performance.json
   [sdi-storage]=sdi_storage.json
+  [ier-batch-ingestion]=ier_batch_ingestion.json
+  [ier-data-quality]=ier_data_quality.json
+  [ier-query-performance]=ier_query_performance.json
+  [ier-storage]=ier_storage.json
+  [ier-inventory-ops]=ier_inventory_ops.json
 )
+
+# NOTE for the IER dashboards: tools/build_ier_grafana.py is the source of
+# truth for them. Exporting here overwrites the generated file, so if a panel is
+# edited in the Grafana UI the change must also go back into the generator -
+# otherwise the next run of the generator silently reverts it.
 
 for uid in "${!DASHBOARDS[@]}"; do
   out="${DIR}/${DASHBOARDS[$uid]}"

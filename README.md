@@ -16,8 +16,21 @@ builds a **DuckDB star schema** (the Excel-aligned SDI mart — two fact tables
 dimensions); the mart is **published back to PostgreSQL** for Power BI, while
 **query** and **storage-metrics** DAGs benchmark the queries and record pipeline
 health, all surfaced in **Grafana**.
-Phase 1 (Sales & Demand Intelligence) is implemented and tested end-to-end;
-Inventory (Phase 2) and cold-chain / IoT streaming (Phase 3) follow.
+**Phase 2 (Inventory, Expiry & Replenishment)** adds a second mart on the same
+foundations: a **fact constellation** of four facts over
+`02_manufacturing_data` / `03_manufacturer_delivery_data` /
+`04_warehouse_data` - a daily lot **periodic snapshot**, a receipt
+**transaction**, an **accumulating snapshot** of shipment lines with four
+milestones, and a manufacturing-batch transaction - joined through eight new
+dimensions and the **same conformed** `DimDate` / `DimMedicine` /
+`DimLocation` as Phase 1. It is built in a new DuckDB schema `ier` in the same
+file, published to PostgreSQL `mart_ier`, and has its own ingest / transform /
+query / storage DAGs, 25 data tests, four pre-aggregates and five Grafana
+dashboards.
+
+Phase 1 (Sales & Demand Intelligence) and Phase 2 (Inventory, Expiry &
+Replenishment) are both implemented and tested end-to-end; cold-chain / IoT
+streaming (Phase 3) follows.
 
 ## Group members
 
@@ -72,6 +85,58 @@ trigger of `sdi_ingest` (or a generator refresh) cascades through the whole chai
 with no manual steps. DuckDB is the OLAP engine; PostgreSQL holds the raw ODS, the
 served `mart` (so Windows/Power BI and Linux both read it), and the `meta` logs.
 
+### Phase 2 (IER) — the same shape, a second mart
+
+```
+ generator/ier_generate.py      (simulate a new business month for 02 / 03 / 04)
+        |  writes new CSVs
+        v
+   landing/  ----->  ingestion/file_watcher.py  ----->  [ DAG: ier_ingest ]
+ (SHARED drop zone)   routes by mart_of(file)             COPY CSV -> ODS
+                      (an SDI file next to an IER            02 -> ods.manufacturing
+                       one is SKIPPED, never failed)         03 -> ods.manufacturer_delivery
+                                                             04 -> ods.warehouse
+                                                               |  Asset: "ier_ods_loaded"
+                                                               v
+                                                     [ DAG: ier_transform ]
+                      validate (49 rules) -> extend the CONFORMED DimDate / DimLocation
+                      -> 8 dimensions -> 4 facts -> FEFO second pass -> 22 tests
+                      -> thresholds (config/ier_thresholds.yaml) -> 4 aggregates
+                      -> Parquet partitions -> publish -> SDI regression -> all 25 tests
+                                                               |
+                                                               v
+       DuckDB  ier.*   (FactInventorySnapshot, FactInventoryReceipt, FactShipmentLine,
+                        FactManufacturingBatch, DimWarehouse, DimStorageZone, DimPlant,
+                        DimCarrier, DimBatch, 3 junk dims, + the 3 conformed copies)
+                                                               |  serving/publish_mart.py
+                                                               v  (schema pair sdi->mart or ier->mart_ier;
+                                                                   nothing else is accepted)
+                                       PostgreSQL  mart_ier.*  --------->  Power BI (v_ier_* views)
+                                                               |  Asset: "ier_mart_published"
+                               +-------------------------------+-------------------------------+
+                               v                                                               v
+                     [ DAG: ier_query ]                                      [ DAG: ier_storage_metrics ]
+      verify base == agg, then benchmark both                                  per-table census, mart='ier'
+      + table vs Parquet for one month                                         + Parquet footprint
+                               |                                                               |
+                               +-------------------------------+-------------------------------+
+                                                               v
+                                 PostgreSQL  meta.*  (every row tagged mart='sdi' | 'ier')  -->  Grafana
+```
+
+**One DuckDB file, two schemas, one writer.** `sdi` and `ier` live in the same
+`marts/sdi_mart.duckdb`, and DuckDB takes one writer at a time — so **every**
+DuckDB task in both phases runs in the Airflow pool `duckdb_writer`, which has a
+single slot. The two phases queue instead of colliding.
+
+**The conformed dimensions are shared, not copied twice.** `ier_20` / `ier_21`
+**extend** `sdi."DimDate"` (out to 31 Dec 2029, because the IER expiry dates
+reach into 2029) and `sdi."DimLocation"` (the warehouse cities) with
+INSERT-only statements, then `ier_28` materialises `DimDate` / `DimMedicine` /
+`DimLocation` into `ier` so `mart_ier` is a self-contained Power BI model.
+Nothing already in those dimensions ever moves, which is what the Phase-1
+regression test checks.
+
 ---
 
 ## Repository structure
@@ -80,22 +145,28 @@ served `mart` (so Windows/Power BI and Linux both read it), and the `meta` logs.
 | --- | --- |
 | `data/` | The 7 original source CSVs (01 master, 05 sales, 06 demand, …). *gitignored* |
 | `oversampled_data/` | **Generator output** CSVs for the refresh demo + `data_dictionary.md` |
-| `generator/` | `generate.py` — bootstrap data generator (simulate a new month) |
-| `ingestion/` | Batch ingestion (`ingest_api.py`), file-watcher, seeder, profiling, storage metrics |
-| `transform/` | `transform_lib.py` — DuckDB + Postgres ATTACH helpers for the transform |
-| `query/` | `query_runner.py` — runs & times the widget queries, logs `meta.query_log` |
-| `serving/` | `publish_mart.py` — copy the DuckDB `sdi` mart to Postgres `mart` |
-| `sql/postgres/` | ODS tables, `meta` tables, BI access, indexes, migrations (00–06) |
+| `generator/` | `generate.py` (Phase 1) and `ier_generate.py` (Phase 2) — bootstrap data generators (simulate a new month) |
+| `ingestion/` | Batch ingestion (`ingest_api.py`, 6 sources, each tagged with its mart), file-watcher (routes by mart), seeder, profiling, storage metrics (`storage_metrics.py` + `ier_storage_census.py`) |
+| `transform/` | `transform_lib.py` — DuckDB + Postgres ATTACH helpers for both transforms (every argument defaults to the Phase-1 value) |
+| `query/` | `query_runner.py` (SDI) and `ier_query_runner.py` (IER) — run & time the widget queries, log `meta.query_log` |
+| `serving/` | `publish_mart.py` — copy a DuckDB mart to Postgres: `sdi`→`mart` or `ier`→`mart_ier`. The pairs are declared in `MARTS` and nothing else is accepted |
+| `sql/postgres/` | ODS tables, `meta` tables, BI access, indexes, BI views, migrations (00–11) |
 | `sql/mart/` | DuckDB PascalCase star + transform SQL (`sdi_00` drop-legacy, `sdi_01` schema, `sdi_10` validate, `sdi_21`–`sdi_25` dims, `sdi_31`–`sdi_32` facts, `sdi_40` tests, `sdi_50` aggregates) |
+| `sql/ier/` | DuckDB PascalCase IER star + transform SQL (`ier_00` drop-legacy, `ier_01` schema *(generated from `tools/ier_model.py`)*, `ier_10` validate, `ier_20`–`ier_28` dimensions, `ier_31`–`ier_35` facts + FEFO, `ier_40` tests, `ier_50` aggregates) |
 | `sql/seeds/` | Lookup CSVs (`dosage_form_abbrev`, `pharmacy_type_abbrev`, `pharmacy_short_names`) loaded into `sdi.seed_*` |
 | `sql/queries/` | Dashboard widget queries (`_base` fact-scan + `_agg` pre-aggregate variants) |
-| `dags/` | Airflow DAGs: `sdi_ingest`, `sdi_transform`, `sdi_query`, `sdi_storage_metrics`, `sdi_generate` |
+| `config/` | `ier_thresholds.yaml` — **every** Phase-2 inventory threshold, in one file |
+| `scripts/` | `ier_reset_to_baseline.sh` — wind Phase 2 back to baseline for a refresh rehearsal (refuses to run without `--confirm`) |
+| `tools/` | `ier_model.py` (the Phase-2 design source of truth) and the generators that read it: the DWH/BI workbooks, the design doc, the star-schema PNG, the DDL and the Grafana dashboards |
+| `dags/` | Airflow DAGs — Phase 1: `sdi_generate`, `sdi_ingest`, `sdi_transform`, `sdi_query`, `sdi_storage_metrics`. Phase 2: `ier_generate`, `ier_ingest`, `ier_transform`, `ier_query`, `ier_storage_metrics` |
 | `bi/grafana/` | Grafana dashboards (`dashboards/*.json`), provisioning, import/export scripts |
 | `bi/powerbi/` | Power BI report (reads Postgres `mart`) |
-| `docs/` | Design docs (`phase1_sdi_design.md` — text companion to the design workbook), profiling report, generator report, demo script; `docs/archive/` holds retired files |
+| `docs/` | Design docs (`phase1_sdi_design.md`, `ier_design.md` — text companions to the design workbooks), `ier_star_schema.png`, profiling report, generator report, demo scripts, `milestone3_progress.md` (the build log); `docs/archive/` holds retired files. *gitignored* |
 | `marts/` | `sdi_mart.duckdb` (the DuckDB file) and `partitions/` (monthly Parquet exports). *gitignored* |
 | `landing/`, `archive/` | Ingestion drop zone and processed-file archive. *gitignored* |
-| `Milestone-1-Deliverables/` | Milestone 1 submission bundle, incl. **`Milestone.1.SDI.DWH.Excel.xlsx` — the design source of truth** (hand-edited; never modified or regenerated) |
+| `Milestone-1-Deliverables/` | Milestone 1 submission bundle, incl. **`Milestone.1.SDI.DWH.Excel.xlsx` — the Phase-1 design source of truth** (hand-edited; never modified or regenerated) |
+| `Milestone-2-Deliverables/` | Milestone 2 submission bundle (SDI BI report, workbook, `.pbix`). Read-only — used as the style template for Milestone 3 |
+| `Milestone-3-Deliverables/` | Milestone 3 submission bundle: the IER DWH + BI workbooks, the report, the Power BI build guide and the video script |
 
 ---
 
@@ -165,6 +236,59 @@ Method and rationale: [docs/generator_method.md](docs/generator_method.md) /
 [docs/generator_report.pdf](docs/generator_report.pdf). Full demo walk-through:
 [docs/milestone1_demo_script.md](docs/milestone1_demo_script.md).
 
+### Phase 2 (IER): one-time setup, then the same three commands
+
+```bash
+# 1. the Phase-2 migrations (additive and idempotent — safe to re-run)
+for f in 08_generation_log_ier 09_ods_ier_tables 10_bi_views_ier 11_query_storage_ier; do
+  PGPASSWORD=ida_pass psql -h localhost -U ida_user -d ida_staging -f ~/pipeline/sql/postgres/$f.sql
+done
+
+# 2. the single-writer pool. REQUIRED: both phases write the same DuckDB file.
+airflow pools set duckdb_writer 1 "single-writer lock for the DuckDB mart file"
+```
+
+```bash
+# baseline load
+python ~/pipeline/ingestion/seed_landing.py phase2   # copies 02/03/04 into landing/
+airflow dags trigger ier_ingest                      # -> ier_transform -> ier_query / ier_storage_metrics
+```
+
+`seed_landing.py` takes a file set: `phase1` (01/05/06), `phase2` (02/03/04),
+`sdi`, `ier` or `all`. The landing zone is shared, and each ingest DAG takes only
+its own mart's files and **logs** the rest — so it is safe to seed `all`.
+
+**Run a Phase-2 refresh (simulate a new month):**
+
+```bash
+airflow dags trigger ier_generate   --conf '{"period": "2026-01", "bad_rows": 2}'
+# period    = month to simulate (YYYY-MM)  — refresh 1 = 2026-01, refresh 2 = 2026-02
+# bad_rows  = add N invalid rows per file -> proves the 49 validation rules reject them
+# dry_run   = true writes the files and stops, without triggering the ingest
+# seed      = override the deterministic seed (default: int(YYYYMM), so a period
+#             re-generates byte-identically)
+```
+
+**Wind Phase 2 back to baseline** (so a refresh can be rehearsed from the same
+starting point, and the numbers in the report stay reproducible):
+
+```bash
+bash ~/pipeline/scripts/ier_reset_to_baseline.sh                     # dry run: prints the plan
+bash ~/pipeline/scripts/ier_reset_to_baseline.sh --confirm --reseed   # do it, and re-seed landing/
+```
+
+It only ever touches Phase-2 objects — the three IER ODS tables, DuckDB schema
+`ier`, Postgres schema `mart_ier`, the Parquet partitions, and the `meta` rows
+whose `mart` is `'ier'` or whose `etl_batch_id` starts with `ie`. It does **not**
+undo the insert-only extensions to the conformed `sdi."DimDate"` /
+`sdi."DimLocation"`, and it says so when it runs.
+
+Design and rationale: [docs/ier_design.md](docs/ier_design.md) and
+**`Milestone-3-Deliverables/Milestone.3.IER.DWH.Excel.xlsx`** (both generated
+from `tools/ier_model.py`, so they cannot disagree). Build log, including every
+problem hit: [docs/milestone3_progress.md](docs/milestone3_progress.md).
+Power BI: [Milestone-3-Deliverables/Milestone.3.IER.PowerBI.Build.Guide.md](Milestone-3-Deliverables/Milestone.3.IER.PowerBI.Build.Guide.md).
+
 <details>
 <summary><strong>One-time setup (first install)</strong></summary>
 
@@ -177,11 +301,14 @@ Method and rationale: [docs/generator_method.md](docs/generator_method.md) /
 2. **PostgreSQL** — database `ida_staging`, owner `ida_user` / `ida_pass`, read-only `bi_reader` / `bi_pass`:
    ```bash
    sudo -u postgres psql -d ida_staging < ~/pipeline/sql/postgres/00_bi_access.sql   # roles + schemas + grants
-   # then, as ida_user, create the meta / ODS tables and indexes:
-   for f in 01_meta_tables 02_ods_tables 03_rejected_rows 04_query_storage_meta 05_generation_log 06_ods_indexes; do
+   # then, as ida_user, create the meta / ODS tables and indexes (both phases):
+   for f in 01_meta_tables 02_ods_tables 03_rejected_rows 04_query_storage_meta             05_generation_log 06_ods_indexes 07_bi_views             08_generation_log_ier 09_ods_ier_tables 10_bi_views_ier 11_query_storage_ier; do
      PGPASSWORD=ida_pass psql -h localhost -U ida_user -d ida_staging -f ~/pipeline/sql/postgres/$f.sql
    done
    ```
+   Files 08–11 are the Phase-2 migrations. They are **additive**: the `mart`
+   columns they add default to `'sdi'`, so every existing row keeps its meaning
+   and no Phase-1 code had to change.
 3. **Airflow** — connection + variables the DAGs use:
    ```bash
    airflow connections add ida_postgres \
@@ -190,8 +317,11 @@ Method and rationale: [docs/generator_method.md](docs/generator_method.md) /
    airflow variables set LANDING_DIR /home/<you>/pipeline/landing
    airflow variables set ARCHIVE_DIR /home/<you>/pipeline/archive
    airflow variables set DUCKDB_DIR  /home/<you>/pipeline/marts
+   airflow pools set duckdb_writer 1 "single-writer lock for the DuckDB mart file"
    ```
    The DAGs are discovered from `~/pipeline/dags` (the effective `dags_folder`).
+   The `duckdb_writer` pool is **required**, not optional: `sdi` and `ier` share
+   one DuckDB file and DuckDB takes one writer at a time.
 4. **Grafana** (v13 at `http://localhost:3000`) — the `ida_postgres` data source is
    provisioned from `bi/grafana/provisioning/datasources/`. Import the dashboards:
    ```bash

@@ -1,0 +1,77 @@
+# =====================================================================
+# config/ier_thresholds.yaml
+# The ONE place every inventory threshold in Phase 2 (IER) is defined.
+#
+# WHY A CONFIG FILE AT ALL (decision D12).
+# "Days of cover < 7 is a stockout risk" is a BUSINESS rule, not a fact about
+# the data. In Milestone 2 the equivalent numbers were scattered between the
+# SQL, the Power BI measures and the report, and when one changed the three
+# disagreed. Here every number lives once, in this file. The transform task
+# loads it into the DuckDB table stg._ier_thresholds, sql/ier/ier_50_aggregates
+# .sql reads the values from that table, and the Power BI views inherit them
+# because they read the aggregates. Changing a number here and re-running the
+# transform changes the mart, the report and the dashboard together.
+#
+# Nothing in this file is a magic number: each one has its source written next
+# to it, and the one threshold that genuinely depends on the data
+# (stockout_risk) is COMPUTED from the data rather than typed in.
+#
+# Read by:  transform/transform_lib.py  (load_ier_thresholds)
+#           dags/ier_transform.py       (task load_thresholds)
+#           sql/ier/ier_50_aggregates.sql
+# =====================================================================
+version: 1
+
+depletion:
+  # Daily depletion of a lot-day = OpeningQuantityPacks - ClosingQuantityPacks.
+  # Summed over the lots of a warehouse x medicine it is that pair's draw-down
+  # for the day. It is NOT the same as ShippedQuantityPacks: damage, expiry
+  # write-offs and transfers out also consume stock, and a replenishment plan
+  # that ignores them under-orders.
+  trailing_window_days: 30        # the averaging window for AvgDailyDepletion30
+  min_days_observed: 7            # fewer observed days than this -> cover is NULL,
+                                  # not infinity: a new pair has no history yet
+
+cover:
+  # DaysOfCover = OnHandPacks / AvgDailyDepletion30.
+  # Undefined when average depletion is 0 (nothing is moving); published as NULL
+  # and shown as "no movement", never as a very large number.
+  stockout_on_hand_packs: 0       # a stockout IS zero on hand - not a threshold,
+                                  # stated here so the SQL has one definition
+  overstock_days: 90              # > 90 days of cover is capital sitting still;
+                                  # one quarter, the planning horizon used in R4
+  risk_basis: median_actual_lead_time_days
+  # ^ The stockout-RISK threshold is deliberately not a typed-in number. A pair
+  #   is at risk when its cover is shorter than the time a replenishment
+  #   actually takes, so the threshold is the MEDIAN ActualLeadTimeDays computed
+  #   from 03_manufacturer_delivery_data at transform time and written into
+  #   stg._ier_thresholds as computed_stockout_risk_days. A fixed 7 would have
+  #   been wrong for this data.
+  risk_days_floor: 1              # guard only: if the computed median came back
+  risk_days_ceiling: 60           # absurd (empty or corrupt 03), clamp into this
+                                  # range so the aggregate stays interpretable
+
+expiry_buckets:
+  # Applied to DaysToExpiry on every lot-day. Mutually exclusive, ordered, and
+  # they cover the whole number line, so every row lands in exactly one bucket.
+  # 30/60/90 is the standard pharmaceutical write-off ladder and matches the
+  # business question in R5.
+  - {label: "Expired",    max_days: 0}      # DaysToExpiry <= 0
+  - {label: "0-30 days",  max_days: 30}
+  - {label: "31-60 days", max_days: 60}
+  - {label: "61-90 days", max_days: 90}
+  - {label: ">90 days",   max_days: null}   # everything else
+
+source_flags:
+  # The window the SOURCE uses for its own NearExpiryFlag, recovered by
+  # profiling 04 (W11). It is recorded here only so the report can say what the
+  # WMS means by "near expiry" (180 days) versus what the mart reports (the
+  # 30/60/90 ladder above). We do not re-derive the source flag from it: 10
+  # baseline rows are inside the window and still flagged 'N', so it is an
+  # implication, not an identity.
+  near_expiry_window_days: 180
+
+fefo:
+  # FEFO can only be violated on a day when there is a choice of lot, so the
+  # computed compliance % has APPLICABLE days as its denominator (D7).
+  min_lots_for_applicability: 2

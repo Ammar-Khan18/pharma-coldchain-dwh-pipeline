@@ -1,0 +1,303 @@
+{
+  "uid": "ier-query-performance",
+  "title": "IER — Query Performance",
+  "tags": [
+    "ier",
+    "phase2",
+    "query"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "editable": true,
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "barchart",
+      "title": "Avg execution time per widget: base vs aggregate",
+      "description": "The four IER widgets, fact scan vs pre-aggregate. Both variants are verified to return identical rows before they are timed.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 16,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT widget,\n       round(avg(duration_ms) FILTER (WHERE query_name LIKE '%\\_base'),2) AS base_ms,\n       round(avg(duration_ms) FILTER (WHERE query_name LIKE '%\\_agg'),2)  AS agg_ms\nFROM meta.query_log\nWHERE mart='ier' AND status='SUCCESS'\n  AND (query_name LIKE '%\\_agg' OR query_name LIKE '%\\_base')\n  AND query_name NOT LIKE '%month\\_base'\n  AND $__timeFilter(executed_at)\nGROUP BY widget ORDER BY widget;"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "auto",
+        "showValue": "auto",
+        "stacking": "none",
+        "groupWidth": 0.7,
+        "barWidth": 0.9,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single"
+        },
+        "xField": "widget"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "IER queries (window)",
+      "description": "Phase-2 executions logged in the window.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS queries\nFROM meta.query_log WHERE mart='ier' AND $__timeFilter(executed_at);"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "IER query error rate",
+      "description": "Share of Phase-2 executions that failed (the injected-failure test makes this non-zero on demand).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT round(100.0*count(*) FILTER (WHERE status='FAILED')/nullif(count(*),0),2) AS error_rate_pct\nFROM meta.query_log WHERE mart='ier' AND $__timeFilter(executed_at);"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 4,
+      "type": "barchart",
+      "title": "Single-month on-hand: DuckDB table vs Parquet partition",
+      "description": "The SAME query over one month, against the indexed DuckDB fact and against that month's Parquet partition. Published whichever wins: on WSL/DrvFS the partition is SLOWER, and it is kept for selective access and footprint, not speed.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 16,
+        "y": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT CASE query_name\n         WHEN 'i1_on_hand_month_base' THEN 'DuckDB table (indexed)'\n         WHEN 'i1_on_hand_month_partitioned' THEN 'Parquet partition (storage/access, not faster)'\n       END AS access_path,\n       round(avg(duration_ms)::numeric,2) AS avg_ms, count(*) AS runs\nFROM meta.query_log\nWHERE mart='ier' AND status='SUCCESS'\n  AND query_name IN ('i1_on_hand_month_base','i1_on_hand_month_partitioned')\nGROUP BY query_name ORDER BY avg_ms;"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "auto",
+        "showValue": "auto",
+        "stacking": "none",
+        "groupWidth": 0.7,
+        "barWidth": 0.9,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single"
+        },
+        "xField": "access_path"
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "IER queries per hour",
+      "description": "Execution volume over time - the benchmark reps are visible as spikes.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT date_trunc('hour', executed_at) AS time, count(*) AS queries\nFROM meta.query_log WHERE mart='ier' AND $__timeFilter(executed_at)\nGROUP BY 1 ORDER BY 1;"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Recent IER query errors",
+      "description": "The last 20 failed Phase-2 executions, with the engine's own message.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT executed_at AS \"time\", widget, query_name AS \"query\",\n       error_message AS \"error\"\nFROM meta.query_log WHERE mart='ier' AND status='FAILED'\nORDER BY executed_at DESC LIMIT 20;"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    }
+  ]
+}

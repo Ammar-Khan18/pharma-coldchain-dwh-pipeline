@@ -1,9 +1,15 @@
 # Oversampled data — data dictionary
 
-This folder holds the **generator output** for the Phase 1 refresh demo — the
-synthetic "new month" CSVs produced by [`generator/generate.py`](../generator/generate.py)
-(WBS 2.1). These are *not* the seven original source files; they are appended to
-history so the warehouse and dashboards visibly step forward on a refresh.
+This folder holds the **generator output** for the refresh demos — the synthetic
+"new month" CSVs produced by [`generator/generate.py`](../generator/generate.py) for
+Phase 1 (SDI, WBS 2.1) and by
+[`generator/ier_generate.py`](../generator/ier_generate.py) for Phase 2 (IER, WBS 2.1b).
+These are *not* the seven original source files; they are appended to history so the
+warehouse and dashboards visibly step forward on a refresh.
+
+Sections **1–3** cover the Phase 1 files (01 / 05 / 06, `sdi` mart); sections **4–6**
+cover the Phase 2 files (02 / 03 / 04, `ier` mart); section **7** explains how each
+generator works.
 
 > The **design source of truth** is the hand-edited workbook
 > [`Milestone-1-Deliverables/Milestone.1.SDI.DWH.Excel.xlsx`](../Milestone-1-Deliverables/Milestone.1.SDI.DWH.Excel.xlsx)
@@ -18,14 +24,25 @@ Files in this folder:
 | `05_pharmacy_sales_data__gen_2026-01.20261115T200835.csv` | 05 pharmacy sales | 13,894 (13,889 valid + 5 bad) | 1 sales transaction |
 | `06_hospital_demand_data__gen_2026-01.20261115T200834.csv` | 06 hospital demand | 756 | 1 hospital × medicine × month |
 
+Phase 2 adds three more families. The IER files are **not committed here** — `04` alone is
+~1.1 MB per refresh month — but they are produced by the same mechanism and archived to
+`archive/` with the same stamp, so the naming below is what you will find there:
+
+| File | Source family | Data rows (`2026-01`) | Grain |
+| --- | --- | ---: | --- |
+| `02_manufacturing_data__gen_<period>.csv` | 02 manufacturing | 24 (+1 bad) | 1 manufacturing order = 1 production batch |
+| `03_manufacturer_delivery_data__gen_<period>.csv` | 03 manufacturer delivery | 42 (+1 bad) | 1 shipment line |
+| `04_warehouse_data__gen_<period>.csv` | 04 warehouse | 4,259 (+0 bad) | 1 warehouse lot × snapshot date |
+
 The `__gen_<period>` suffix marks a generated file; the trailing
 `.<timestamp>` is the archive stamp added when the file-watcher moved it out of
 `landing/` after ingestion. The column layout, text formats, GTIN-14 leading
 zero and date formats are **byte-identical** to the real source files, so the
 ingestion and validation layers treat them exactly like real data.
 
-**Validation rule IDs** (`M*`, `S*`, `H*`) reference the rulebook in
-[`docs/phase1_sdi_design.md`](../docs/phase1_sdi_design.md) §4. Action is
+**Validation rule IDs** reference the rulebooks: `M*`, `S*`, `H*` (Phase 1) in
+[`docs/phase1_sdi_design.md`](../docs/phase1_sdi_design.md) §4; `B*`, `D*`, `W*` (Phase 2)
+in [`docs/ier_design.md`](../docs/ier_design.md) §7. Action is
 **REJECT** (row quarantined in `ods.rejected_rows`, never enters the mart) or
 **WARN** (row loads, a per-rule tally logged to `meta.dq_log`).
 
@@ -188,7 +205,175 @@ hospital-month, so they are taken with **MAX/AVG and never summed**.
 
 ---
 
-## 4. How these files were generated
+## 4. `02_manufacturing_data__gen_<period>` — manufacturing orders
+
+One row per manufacturing order, which is also one production batch. Feeds
+`FactManufacturingBatch` (transaction grain), `DimBatch` (Type 0 — a batch's identity,
+expiry and unit cost never change once released), `DimPlant` and `DimManufacturingJunk`.
+`CostPerReleasedPackUSD` is the single source of every **value at cost** measure in the
+mart (decision D6), so it is copied onto the batch dimension and read from there.
+
+| # | Column | Type | Meaning | Example | Rule |
+| ---: | --- | --- | --- | --- | --- |
+| 1 | `ManufacturingOrderID` | text | Order key, degenerate dimension on the fact | `MO-2026-00570` | **B1** (empty), **B2** (duplicate) |
+| 2 | `ProductionBatchID` | text | Batch key — joins 02 → 03 → 04 | `B26-PLT01-000570` | **B2** (empty) |
+| 3 | `MedicineID` | text | FK to `DimMedicine` | `MED001` | **B3** |
+| 4 | `GTIN14` | text, **leading zero** | GS1 trade item number, 14 chars | `09506000000015` | **B7** (not 14 digits) |
+| 5 | `PlantID` | text | FK to `DimPlant` | `PLT02` | **B6** (empty) |
+| 6 | `OrderDate` | date | Order raised — the fact's primary date role | `2026-01-12` | **B4** |
+| 7 | `DemandSignalSource` | text (6) | Why the order was raised | `Safety stock replenishment` | junk dim |
+| 8 | `PlanningRunType` | text (2) | `Weekly MRP run` / `Exception planning` | `Weekly MRP run` | junk dim |
+| 9 | `ManufacturingPriority` | text (3) | `High` / `Normal` / `Urgent` | `High` | junk dim |
+| 10 | `PlannedStartDate` | date | Planned start (date role) | `2026-01-17` | — |
+| 11 | `PlannedCompletionDate` | date | Planned finish (date role) | `2026-01-29` | — |
+| 12 | `ActualStartDate` | date | Actual start (date role) | `2026-01-17` | — |
+| 13 | `ActualCompletionDate` | date | Actual finish (date role) | `2026-01-29` | — |
+| 14 | `PlannedQuantityPacks` | integer | Planned output (additive) | `15000` | **B5** (negative) |
+| 15 | `ActualQuantityPacks` | integer | Actual output (additive) | `14819` | **B5** |
+| 16 | `RejectedQuantityPacks` | integer | QA-rejected packs (additive) | `346` | **B5** |
+| 17 | `ReleasedQuantityPacks` | integer | Packs released to ship (additive) | `14473` | **B5**, **B9**, **B12** |
+| 18 | `YieldPct` | numeric | 100 × Released / Actual (non-additive) | `97.67` | **B10** |
+| 19 | `BatchStatus` | text (2) | `Released` / `Rejected` | `Released` | junk dim, **B12** |
+| 20 | `QualityTestStatus` | text (3) | `Passed` / `Conditional pass` / `Failed` | `Passed` | junk dim |
+| 21 | `QualitySampleDate` | date | QA sample taken (date role) | `2026-01-30` | — |
+| 22 | `BatchReleaseDate` | date | Release to stock (date role) | `2026-02-01` | **B13** |
+| 23 | `ExpiryDate` | date | Batch expiry — **drives the DimDate ceiling (D4)** | `2029-01-05` | **B13** |
+| 24 | `StandardBatchSizePacks` | integer | Standard size (Type 0 attribute) | `15000` | — |
+| 25 | `ManufacturingLeadTimeDays` | integer | Standard lead time (non-additive) | `21` | — |
+| 26 | `SetupHours` | numeric | Line setup (additive) | `4.2` | — |
+| 27 | `RunHours` | numeric | Run time (additive) | `13.1` | — |
+| 28 | `DowntimeHours` | numeric | Downtime (additive) | `1.6` | — |
+| 29 | `DelayDays` | integer | max(ActualCompletion − PlannedCompletion, 0) | `0` | **B11** |
+| 30 | `DelayReason` | text (7) | Literal `None` when there is none → **NULL, then 'N/A' (D8)** | `None` | **B15**, junk dim |
+| 31 | `LaborCostUSD` | numeric | Labour cost (additive) | `793.80` | — |
+| 32 | `MaterialCostUSD` | numeric | Material cost (additive) | `5868.32` | — |
+| 33 | `OverheadCostUSD` | numeric | Overhead (additive) | `1643.08` | — |
+| 34 | `TotalManufacturingCostUSD` | numeric | Labor + Material + Overhead (additive) | `8305.20` | **B8** |
+| 35 | `CostPerReleasedPackUSD` | numeric | **Unit cost used for all value-at-risk measures** | `0.5738` | **B14** (NULL on QA-failed batches) |
+| 36 | `DeviationFlag` | text | `Y`/`N` | `N` | junk dim |
+| 37 | `DeviationCategory` | text (6) | Literal `None` when there is none → NULL (D8) | `None` | **B15**, junk dim |
+| 38 | `SourceSystem` | text | Originating system (constant) | `MES_QMS_INTEGRATED` | — |
+| 39 | `RecordCreatedTimestampUTC` | timestamp | Row creation stamp | `2026-02-02T06:00:00Z` | — |
+
+---
+
+## 5. `03_manufacturer_delivery_data__gen_<period>` — plant → warehouse shipments
+
+One row per shipment line. Feeds `FactShipmentLine` (an **accumulating snapshot** —
+dispatch → promised → actual delivery → stocked, with the stocked date and
+`DaysDispatchToStocked` filled in later by the warehouse load), `DimWarehouse` and
+`DimCarrier`, and it is the only place the warehouse's city/state appear, so it also
+extends `DimLocation` (decision D5).
+
+| # | Column | Type | Meaning | Example | Rule |
+| ---: | --- | --- | --- | --- | --- |
+| 1 | `ShipmentID` | text | Shipment key (degenerate dimension) | `MFG-SHP-0000900` | **D1** (empty) |
+| 2 | `ShipmentLineNumber` | integer | Line within the shipment, 1–3 | `1` | **D1**, **D2** (not unique) |
+| 3 | `SSCC18` | text, **leading zero** | GS1 pallet serial, 18 chars | `095060010008000016` | **D15** |
+| 4 | `ManufacturingOrderID` | text | FK back to 02 | `MO-2026-00570` | **D3** (orphan) |
+| 5 | `ProductionBatchID` | text | FK to `DimBatch` | `B26-PLT01-000570` | **D3** |
+| 6 | `MedicineID` | text | FK to `DimMedicine` | `MED001` | **D4** |
+| 7 | `GTIN14` | text, **leading zero** | GS1 trade item number | `09506000000015` | **D15** |
+| 8 | `OriginPlantID` | text | FK to `DimPlant` | `PLT02` | **D7** (empty) |
+| 9 | `OriginPlantGLN` | text, **leading zero** | GS1 location number, 13 chars | `0950600100011` | **D15** |
+| 10 | `OriginPlantName` | text | Plant name (Type 1 attribute) | `Clarity Pharma Central Plant` | — |
+| 11 | `DestinationWarehouseID` | text | FK to `DimWarehouse` | `WH003` | **D7** |
+| 12 | `DestinationWarehouseGLN` | text, **leading zero** | GS1 location number | `0950600200032` | **D15** |
+| 13 | `DestinationWarehouseName` | text | Warehouse name | `Southern Distribution Center` | — |
+| 14 | `DestinationCity` | text | **Only source of warehouse city** → `DimLocation` (D5) | `Dallas` | — |
+| 15 | `DestinationState` | text | **Only source of warehouse state** → `DimLocation` (D5) | `TX` | — |
+| 16 | `DestinationCountryCode` | text | ISO country | `US` | — |
+| 17 | `CarrierID` | text | FK to `DimCarrier` | `CAR02` | — |
+| 18 | `CarrierName` | text | Carrier name | `BlueLine Healthcare Freight` | — |
+| 19 | `TransportMode` | text | `Road` / `Air` / … | `Road` | `DimCarrier` |
+| 20 | `ColdChainRequiredFlag` | text | `Y`/`N` — must agree with `DimMedicine` | `N` | **D14** |
+| 21 | `DispatchDate` | date | Left the plant (date role) | `2026-02-08` | **D5** |
+| 22 | `PromisedDeliveryDate` | date | Promised arrival (date role) | `2026-02-10` | **D8** |
+| 23 | `ActualDeliveryDate` | date | Actual arrival (date role) — **opens the warehouse lot** | `2026-02-16` | **D5** |
+| 24 | `ShipmentStatus` | text | `Delivered` / `In transit` / … | `Delivered` | — |
+| 25 | `ShippedQuantityPacks` | integer | Packs dispatched (additive) | `7419` | **D6**, **D12** |
+| 26 | `ReceivedQuantityPacks` | integer | Packs received (additive) — **the receipt quantity** | `7419` | **D6**, **D13** |
+| 27 | `DamagedQuantityPacks` | integer | Damaged on arrival (additive) | `0` | **D6**, **D13** |
+| 28 | `ShortQuantityPacks` | integer | Short-shipped (additive) | `0` | **D6**, **D12** |
+| 29 | `DistanceMiles` | integer | Lane distance (non-additive) | `900` | — |
+| 30 | `TransitHours` | integer | Door-to-door hours (additive) | `144` | — |
+| 31 | `OnTimeDeliveryFlag` | text | `Y` iff Actual ≤ Promised | `N` | **D8** |
+| 32 | `InFullDeliveryFlag` | text | `Y` iff Short = 0 and Damaged = 0 | `Y` | **D9** |
+| 33 | `OTIFFlag` | text | `Y` iff OnTime and InFull | `N` | **D10** |
+| 34 | `FreightCostUSD` | numeric | Freight for the line (additive) | `1463.47` | **D11** |
+| 35 | `FreightCostPerPackUSD` | numeric | Freight / Shipped (non-additive) | `0.1973` | **D11** |
+| 36 | `SealNumber` | text | Container seal | `SEAL-00800001` | — |
+| 37 | `TemperatureMonitoringRequiredFlag` | text | `Y`/`N` — **conformed for Phase 3 IoT** | `N` | — |
+| 38 | `TemperatureExcursionFlag` | text | `Y`/`N` — **conformed for Phase 3 IoT** | `N` | — |
+| 39 | `ProofOfDeliveryFlag` | text | `Y`/`N` | `Y` | — |
+| 40 | `DeliveryExceptionReason` | text | Literal `None` when there is none → NULL (D8) | `Traffic disruption` | **D16** |
+| 41 | `EPCISEventType` | text | GS1 EPCIS event pair | `ShippingEvent / ReceivingEvent` | — |
+| 42 | `SourceSystem` | text | Originating system (constant) | `TMS_EPCIS_GATEWAY` | — |
+
+---
+
+## 6. `04_warehouse_data__gen_<period>` — daily warehouse lot snapshots
+
+One row per **warehouse lot × snapshot date**, and a lot is only present on the days it
+actually held stock — the file is **sparse** (decision D10). Feeds
+`FactInventorySnapshot` (periodic snapshot), `FactInventoryReceipt` (the lot's first row),
+`DimStorageZone` and `DimInventoryJunk`. The sparseness is why no measure here may be
+summed across dates and why the dense `agg_wh_med_day` aggregate exists: a stockout is the
+**absence** of a row, not a row with zero.
+
+| # | Column | Type | Meaning | Example | Rule |
+| ---: | --- | --- | --- | --- | --- |
+| 1 | `InventorySnapshotID` | text | Row key (degenerate dimension) | `INV-000000001` | **W1** |
+| 2 | `SnapshotDate` | date | The snapshot day (primary date role) | `2026-02-16` | **W2**, **W3** |
+| 3 | `WarehouseLotID` | text | The lot — **1:1 with a shipment line** | `WHLOT-0001023` | **W2** |
+| 4 | `InboundShipmentID` | text | FK back to 03 | `MFG-SHP-0000900` | **W5** (orphan) |
+| 5 | `InboundShipmentLineNumber` | integer | FK back to 03 | `1` | **W5** |
+| 6 | `ProductionBatchID` | text | FK to `DimBatch` | `B26-PLT01-000570` | — |
+| 7 | `MedicineID` | text | FK to `DimMedicine` (point-in-time SCD2 join, D11) | `MED001` | **W4** |
+| 8 | `GTIN14` | text, **leading zero** | GS1 trade item number | `09506000000015` | — |
+| 9 | `WarehouseID` | text | FK to `DimWarehouse` | `WH003` | **W5** |
+| 10 | `WarehouseGLN` | text, **leading zero** | GS1 location number | `0950600200032` | — |
+| 11 | `WarehouseName` | text | Warehouse name | `Southern Distribution Center` | — |
+| 12 | `StorageZoneID` | text | FK to `DimStorageZone` (outrigger → warehouse → location) | `WH003-AMB-03` | **W15** |
+| 13 | `StorageCondition` | text | `2-8 C` (cold) / `15-25 C` (ambient) | `15-25 C` | **W15** |
+| 14 | `BatchExpiryDate` | date | Batch expiry (date role) — must match 02 | `2029-01-05` | **W13**, **W14** |
+| 15 | `DaysToExpiry` | integer | `BatchExpiryDate − SnapshotDate`, may be negative | `710` | **W9** |
+| 16 | `InventoryStatus` | text (5) | `Available` / `Near expiry` / `Quarantined` / `Depleted` / `Expired` | `Quarantined` | **W17**, junk dim |
+| 17 | `OpeningQuantityPacks` | integer | Opening balance — **semi-additive** | `0` | **W6**, **W7**, **W10** |
+| 18 | `ReceivedQuantityPacks` | integer | Packs received that day (additive) | `7419` | **W6**, **W7** |
+| 19 | `PutawayQuantityPacks` | integer | Packs put away (additive) | `7407` | **W6** |
+| 20 | `QuarantineQuantityPacks` | integer | Held in quarantine — semi-additive | `7407` | **W6**, **W8** |
+| 21 | `AvailableQuantityPacks` | integer | Free to pick — semi-additive | `0` | **W6**, **W8**, **W12** |
+| 22 | `ReservedQuantityPacks` | integer | Allocated to orders — semi-additive | `0` | **W6**, **W8** |
+| 23 | `PickedQuantityPacks` | integer | Picked that day (additive) | `0` | **W6** |
+| 24 | `ShippedQuantityPacks` | integer | Shipped out that day (additive) — **drives depletion** | `0` | **W6**, **W7** |
+| 25 | `TransferInQuantityPacks` | integer | Transferred in (additive) | `0` | **W6**, **W7** |
+| 26 | `TransferOutQuantityPacks` | integer | Transferred out (additive) | `0` | **W6**, **W7** |
+| 27 | `DamagedQuantityPacks` | integer | Written off damaged (additive) | `12` | **W6**, **W7** |
+| 28 | `ExpiredQuantityPacks` | integer | Written off expired (additive) | `0` | **W6**, **W7** |
+| 29 | `AdjustmentQuantityPacks` | integer | Cycle-count adjustment (additive, **may be negative**) | `0` | **W7** |
+| 30 | `ClosingQuantityPacks` | integer | Closing balance — **semi-additive, never SUM across dates** | `7407` | **W6**, **W7**, **W8** |
+| 31 | `StockoutFlag` | text | Source stockout marker (one-way rule only) | `N` | **W12** |
+| 32 | `NearExpiryFlag` | text | Source near-expiry marker, 1–180 days (one-way rule only) | `N` | **W11** |
+| 33 | `FEFOComplianceFlag` | text | **Source** FEFO verdict — carried unchanged **and** recomputed (D7) | `Y` | **W16** |
+| 34 | `CycleCountPerformedFlag` | text | `Y`/`N` | `N` | junk dim |
+| 35 | `CycleCountVariancePacks` | integer | Count variance (additive, may be negative) | `0` | — |
+| 36 | `DockToStockHours` | numeric | Dock-to-stock time, receipt days only (non-additive) | `7.2` | — |
+| 37 | `OrderPickingAccuracyPct` | numeric | Picking accuracy, **blank on non-picking days** | *(empty)* | — |
+| 38 | `AllocatedBinCapacityPacks` | integer | Bin capacity for the lot (constant within a lot) | `8600` | **W18** |
+| 39 | `WarehouseTotalCapacityPacks` | integer | Warehouse capacity (constant per warehouse) | `900000` | — |
+| 40 | `WarehouseActivityStatus` | text | What happened that day | `Receive and putaway` | junk dim |
+| 41 | `SourceSystem` | text | Originating system (constant) | `WMS_DAILY_SNAPSHOT` | — |
+
+---
+
+## 7. How these files were generated
+
+Both generators follow the same contract: **resample real history, never invent values**,
+continue every identifier sequence from the data's own end, write the files into
+`landing/` and log one row per file to `meta.generation_log` (`mart` = `sdi` or `ier`).
+
+### 7.1 Phase 1 (SDI) — 01 / 05 / 06
 
 **Method — bootstrap oversampling** (full notes:
 [`docs/generator_method.md`](../docs/generator_method.md)). Rather than invent
@@ -254,3 +439,71 @@ chain ran, measured in testing):
 
 Row counts reconcile: ODS new rows = fact rows loaded + rejected rows, and the Postgres
 `mart` matches the DuckDB `sdi` star exactly (10 tables, equal counts).
+
+### 7.2 Phase 2 (IER) — 02 / 03 / 04
+
+**Method — resample what can be resampled, simulate what cannot**
+([`generator/ier_generate.py`](../generator/ier_generate.py)). The three files are
+written in dependency order in one run, because each feeds the next:
+
+- **02 and 03 are bootstrap-resampled** from the same month-of-year in the real files, so
+  the medicine / plant / carrier / warehouse mix and every cost, quantity and flag come
+  from a real row. Only identifiers and dates move into the new period, and every
+  *derived* field is then recomputed so the profiled identities still hold exactly:
+  `YieldPct`, `DelayDays`, `TotalManufacturingCostUSD`, `OnTimeDeliveryFlag`,
+  `InFullDeliveryFlag`, `OTIFFlag`, `FreightCostPerPackUSD`.
+- **04 cannot be resampled.** It is a sparse daily snapshot whose rows must *chain*
+  (`Opening(day) = Closing(previous day)` within a lot) and must satisfy the balance
+  identities on every single row, so it is **simulated day by day** instead:
+  every lot still open at the end of the previous period is carried forward and keeps
+  drawing down at its own measured trailing rate; every shipment line delivered inside
+  the period opens a **new lot on its `ActualDeliveryDate`**; and each row is *built* from
+  the identities (`Closing = Opening + Received + TransferIn + Adjustment − Shipped −
+  TransferOut − Damaged − Expired`, `Available + Reserved + Quarantine = Closing`,
+  `DaysToExpiry = BatchExpiryDate − SnapshotDate`, `NearExpiryFlag`, `StockoutFlag` and
+  the `InventoryStatus` precedence rule) rather than copied. The distributions the
+  simulation draws from (depletion-rate deciles, quarantine days, cycle-count and
+  transfer probabilities) were profiled from the 964 baseline lots.
+- **State comes from the ODS, not from the files.** Every identifier sequence
+  (`MO-<YYYY>-<nnnnn>`, `B<YY>-<PlantID>-<nnnnnn>`, `MFG-SHP-<nnnnnnn>`, `SSCC18` with a
+  recomputed GS1 check digit, `SEAL-`, `WHLOT-`, `INV-`) continues from
+  `max()` over `ods.manufacturing` / `ods.manufacturer_delivery` / `ods.warehouse`, as do
+  the still-open lots and their trailing rates. The baseline CSVs are read **only** before
+  the first ingest.
+- **Lines already on the dock.** The baseline 03 file runs to 2026-01-27 while 04 stops at
+  2025-12-31, so 35 shipment lines had arrived but were never stocked. The first refresh
+  opens their lots; without that the chain would break at the hand-over.
+- **Deterministic:** the seed defaults to `int(YYYYMM)`, so regenerating a period twice
+  produces byte-identical files.
+- **Command:** `python generator/ier_generate.py --period 2026-03 --bad-rows 6`
+  (`--dry-run` prints the expected row counts and writes nothing). The Airflow DAG
+  `ier_generate` wraps it and triggers `ier_ingest` through an Asset.
+
+**Bad rows injected** (`--bad-rows N`, spread one-per-rule across the three files) — each
+is a copy of a real generated row with **exactly one** field corrupted, and with every
+business key replaced, so it looks like real data to the ingestion layer and the ODS never
+ends up holding two rows for one key:
+
+| File | Field corrupted | Bad value | Rule broken |
+| --- | --- | --- | --- |
+| 02 | `ManufacturingOrderID` | *(empty)* | **B1** |
+| 02 | `OrderDate` | `2026-02-31` | **B4** |
+| 02 | `PlannedQuantityPacks` | `-100` | **B5** |
+| 02 | `GTIN14` | `12` | **B7** |
+| 03 | `ShipmentID` | *(empty)* | **D1** |
+| 03 | `ShippedQuantityPacks` | `0` | **D6** |
+| 03 | `MedicineID` | *(empty)* | **D4** |
+| 03 | `ActualDeliveryDate` | `2000-01-01` | **D5** |
+| 04 | `SnapshotDate` | `2026-13-45` | **W3** |
+| 04 | `ClosingQuantityPacks` | `-5` | **W6** |
+| 04 | `DaysToExpiry` | `99999` | **W9** |
+| 04 | `AvailableQuantityPacks` | `999999` | **W8** |
+
+**What a refresh changes in the warehouse** — new manufacturing orders and shipment lines
+append to their transaction facts; delivered lines open new lots; the accumulating
+snapshot `FactShipmentLine` has its `StockedDateKey`, `StockedFlag` and
+`DaysDispatchToStocked` **filled in** on the refresh that stocks the line (the only
+non-append update in the mart); `DimDate` extends to the end of the greatest year in any
+date column, expiry included; and `DimWarehouse` / `DimLocation` pick up any warehouse
+seen for the first time. The measured numbers for the two rehearsed refreshes are in
+[`docs/milestone3_progress.md`](../docs/milestone3_progress.md) §Phase 4.

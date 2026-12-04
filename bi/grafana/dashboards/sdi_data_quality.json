@@ -1,6 +1,6 @@
 {
   "uid": "sdi-data-quality",
-  "title": "SDI \u2014 Data Quality",
+  "title": "SDI — Data Quality",
   "tags": [
     "sdi",
     "phase1",
@@ -47,7 +47,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT COALESCE(sum(rows_failed) FILTER (WHERE rule_action='REJECT'),0) AS rejected\nFROM meta.dq_log WHERE $__timeFilter(logged_at);"
+          "rawSql": "SELECT COALESCE(sum(rows_failed) FILTER (WHERE rule_action='REJECT'),0) AS rejected\nFROM meta.dq_log WHERE etl_batch_id NOT LIKE 'ie%' AND $__timeFilter(logged_at);"
         }
       ],
       "fieldConfig": {
@@ -95,7 +95,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT COALESCE(sum(rows_failed) FILTER (WHERE rule_action='WARN'),0) AS warned\nFROM meta.dq_log WHERE $__timeFilter(logged_at);"
+          "rawSql": "SELECT COALESCE(sum(rows_failed) FILTER (WHERE rule_action='WARN'),0) AS warned\nFROM meta.dq_log WHERE etl_batch_id NOT LIKE 'ie%' AND $__timeFilter(logged_at);"
         }
       ],
       "fieldConfig": {
@@ -143,7 +143,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT count(DISTINCT rule_id) AS rules\nFROM meta.dq_log WHERE $__timeFilter(logged_at);"
+          "rawSql": "SELECT count(DISTINCT rule_id) AS rules\nFROM meta.dq_log WHERE etl_batch_id NOT LIKE 'ie%' AND $__timeFilter(logged_at);"
         }
       ],
       "fieldConfig": {
@@ -191,7 +191,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT count(DISTINCT etl_batch_id) AS runs\nFROM meta.dq_log WHERE $__timeFilter(logged_at);"
+          "rawSql": "SELECT count(DISTINCT etl_batch_id) AS runs\nFROM meta.dq_log WHERE etl_batch_id NOT LIKE 'ie%' AND $__timeFilter(logged_at);"
         }
       ],
       "fieldConfig": {
@@ -239,7 +239,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT etl_batch_id AS \"run\",\n       count(*) AS \"rules logged\",\n       sum(rows_checked) AS \"rows checked\",\n       COALESCE(sum(rows_failed) FILTER (WHERE rule_action='REJECT'),0) AS \"rejected\",\n       COALESCE(sum(rows_failed) FILTER (WHERE rule_action='WARN'),0) AS \"warned\",\n       max(logged_at) AS \"time\"\nFROM meta.dq_log\nGROUP BY etl_batch_id ORDER BY max(logged_at) DESC LIMIT 20;"
+          "rawSql": "SELECT etl_batch_id AS \"run\",\n       count(*) AS \"rules logged\",\n       sum(rows_checked) AS \"rows checked\",\n       COALESCE(sum(rows_failed) FILTER (WHERE rule_action='REJECT'),0) AS \"rejected\",\n       COALESCE(sum(rows_failed) FILTER (WHERE rule_action='WARN'),0) AS \"warned\",\n       max(logged_at) AS \"time\"\nFROM meta.dq_log\nWHERE etl_batch_id NOT LIKE 'ie%'\nGROUP BY etl_batch_id ORDER BY max(logged_at) DESC LIMIT 20;"
         }
       ],
       "fieldConfig": {
@@ -278,7 +278,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT rule_id AS \"rule\", rule_action AS \"action\",\n       sum(rows_checked) AS \"checked\", sum(rows_failed) AS \"failed\"\nFROM meta.dq_log\nWHERE etl_batch_id=(SELECT etl_batch_id FROM meta.dq_log ORDER BY logged_at DESC LIMIT 1)\nGROUP BY rule_id, rule_action ORDER BY rule_id;"
+          "rawSql": "SELECT rule_id AS \"rule\", rule_action AS \"action\",\n       sum(rows_checked) AS \"checked\", sum(rows_failed) AS \"failed\"\nFROM meta.dq_log\nWHERE etl_batch_id NOT LIKE 'ie%'\n  AND etl_batch_id=(SELECT etl_batch_id FROM meta.dq_log WHERE etl_batch_id NOT LIKE 'ie%' ORDER BY logged_at DESC LIMIT 1)\nGROUP BY rule_id, rule_action ORDER BY rule_id;"
         }
       ],
       "fieldConfig": {

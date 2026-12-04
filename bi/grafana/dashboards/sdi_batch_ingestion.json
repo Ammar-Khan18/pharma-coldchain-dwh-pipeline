@@ -1,6 +1,6 @@
 {
   "uid": "sdi-batch-ingestion",
-  "title": "SDI \u2014 Batch Ingestion",
+  "title": "SDI — Batch Ingestion",
   "tags": [
     "sdi",
     "phase1",
@@ -47,7 +47,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT source_file, duration_sec\nFROM (SELECT source_file, duration_sec,\n             row_number() OVER (PARTITION BY source_file ORDER BY batch_log_id DESC) rn\n      FROM meta.batch_log WHERE status='SUCCESS') x\nWHERE rn=1 ORDER BY duration_sec DESC;"
+          "rawSql": "SELECT source_file, duration_sec\nFROM (SELECT source_file, duration_sec,\n             row_number() OVER (PARTITION BY source_file ORDER BY batch_log_id DESC) rn\n      FROM meta.batch_log WHERE status='SUCCESS' AND etl_batch_id NOT LIKE 'ie%') x\nWHERE rn=1 ORDER BY duration_sec DESC;"
         }
       ],
       "fieldConfig": {
@@ -97,7 +97,7 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT started_at AS time, source_file AS metric, duration_sec AS value\nFROM meta.batch_log\nWHERE status='SUCCESS' AND $__timeFilter(started_at)\nORDER BY started_at;"
+          "rawSql": "SELECT started_at AS time, source_file AS metric, duration_sec AS value\nFROM meta.batch_log\nWHERE status='SUCCESS' AND etl_batch_id NOT LIKE 'ie%' AND $__timeFilter(started_at)\nORDER BY started_at;"
         }
       ],
       "fieldConfig": {
@@ -128,7 +128,7 @@
       "id": 3,
       "type": "stat",
       "title": "Batch success rate",
-      "description": "Successful loads \u00f7 attempted loads \u00d7 100 (all time).",
+      "description": "Successful loads ÷ attempted loads × 100 (all time).",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "ida_postgres"
@@ -149,7 +149,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT round(100.0*count(*) FILTER (WHERE status='SUCCESS')/nullif(count(*),0),1) AS success_rate_pct\nFROM meta.batch_log;"
+          "rawSql": "SELECT round(100.0*count(*) FILTER (WHERE status='SUCCESS')/nullif(count(*),0),1) AS success_rate_pct\nFROM meta.batch_log WHERE etl_batch_id NOT LIKE 'ie%';"
         }
       ],
       "fieldConfig": {
@@ -197,7 +197,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT source_file, rows_loaded\nFROM (SELECT source_file, rows_loaded,\n             row_number() OVER (PARTITION BY source_file ORDER BY batch_log_id DESC) rn\n      FROM meta.batch_log WHERE status='SUCCESS') x\nWHERE rn=1 ORDER BY rows_loaded DESC;"
+          "rawSql": "SELECT source_file, rows_loaded\nFROM (SELECT source_file, rows_loaded,\n             row_number() OVER (PARTITION BY source_file ORDER BY batch_log_id DESC) rn\n      FROM meta.batch_log WHERE status='SUCCESS' AND etl_batch_id NOT LIKE 'ie%') x\nWHERE rn=1 ORDER BY rows_loaded DESC;"
         }
       ],
       "fieldConfig": {
@@ -247,7 +247,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT started_at AS \"time\", source_file AS \"file\", rows_loaded AS \"rows\",\n       duration_sec AS \"duration (s)\", status\nFROM meta.batch_log ORDER BY batch_log_id DESC LIMIT 10;"
+          "rawSql": "SELECT started_at AS \"time\", source_file AS \"file\", rows_loaded AS \"rows\",\n       duration_sec AS \"duration (s)\", status\nFROM meta.batch_log WHERE etl_batch_id NOT LIKE 'ie%' ORDER BY batch_log_id DESC LIMIT 10;"
         }
       ],
       "fieldConfig": {

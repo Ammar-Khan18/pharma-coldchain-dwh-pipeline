@@ -1,6 +1,11 @@
 """
 sdi_ingest  —  Phase 1 batch ingestion DAG (raw CSV -> Postgres ODS).
 
+Phase 2 note: this DAG now ingests ONLY the Phase-1 sources (01 / 05 / 06). Any
+other file in the landing zone - the Phase-2 sources 02 / 03 / 04, or a file it
+does not recognise at all - is skipped with a log line instead of raising, so the
+two marts can share one landing zone and one file-watcher safely.
+
 WBS 2.x. Orchestrates the ingestion layer built in ingestion/ingest_api.py.
 
 Flow (modular, one responsibility per task):
@@ -44,13 +49,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "ingestion") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "ingestion"))
 
-from ingest_api import ingest_file  # noqa: E402
+from ingest_api import files_for_mart, ingest_file  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # dags dir, for ida_dag_utils
 from ida_dag_utils import pipeline_run_failure  # noqa: E402
 
 DAG_ID = "sdi_ingest"
 PHASE = "P1_SDI"
+MART = "sdi"
 
 
 # ---------------------------------------------------------------------------
@@ -135,9 +141,20 @@ def sdi_ingest():
         else:
             paths = [str(p) for p in sorted(landing.glob("*.csv"))]
 
-        print(f"list_files: {len(paths)} file(s) to ingest from {landing}: "
-              f"{[Path(p).name for p in paths]}")
-        return paths
+        # Phase 2 drops 02 / 03 / 04 into the SAME landing zone, and those belong
+        # to ier_ingest. Anything that is not a Phase-1 source is SKIPPED with a
+        # log line - never an error - so one mart's files can never fail the
+        # other mart's run.
+        mine, other, unknown = files_for_mart(paths, MART)
+        if other:
+            print(f"list_files: skipping {len(other)} file(s) owned by another mart: "
+                  f"{[Path(p).name for p in other]}")
+        if unknown:
+            print(f"list_files: skipping {len(unknown)} unrecognised file(s): "
+                  f"{[Path(p).name for p in unknown]}")
+        print(f"list_files: {len(mine)} file(s) to ingest from {landing}: "
+              f"{[Path(p).name for p in mine]}")
+        return mine
 
     @task
     def ingest(path: str, etl_batch_id: str) -> dict:
