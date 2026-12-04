@@ -1,12 +1,19 @@
 """
-ingest_api.py  —  Phase 1 batch ingestion (raw CSV -> Postgres ODS).
+ingest_api.py  —  batch ingestion (raw CSV -> Postgres ODS).
 
-WBS 2.x (batch ingestion layer). Called by the `sdi_ingest` Airflow DAG, and
-usable on its own from the command line.
+WBS 2.x (batch ingestion layer). Called by the `sdi_ingest` (Phase 1) and
+`ier_ingest` (Phase 2) Airflow DAGs, and usable on its own from the command line.
+
+The loader itself is MART-AGNOSTIC: a file's name decides which ODS table it
+lands in and which mart owns it (SOURCE_MAP). Phase 2 added 02 / 03 / 04 without
+changing a single line of the COPY, hashing, logging or archiving logic.
 
 WHAT IT DOES  (one public function: ingest_file(path))
-  1. Works out which source a file is, from its name
-     (01_* -> ods.master_data, 05_* -> ods.pharmacy_sales, 06_* -> ods.hospital_demand).
+  1. Works out which source a file is, from its name, and which mart owns it:
+       Phase 1 (sdi): 01_* -> ods.master_data, 05_* -> ods.pharmacy_sales,
+                      06_* -> ods.hospital_demand
+       Phase 2 (ier): 02_* -> ods.manufacturing, 03_* -> ods.manufacturer_delivery,
+                      04_* -> ods.warehouse
   2. Streams it into the matching ODS table with Postgres COPY (psycopg2
      copy_expert) — fast enough for the 500,000-row sales file. Every column
      lands as TEXT; nothing is parsed or cleaned here (that is the transform's job).
@@ -47,13 +54,24 @@ DEFAULT_ARCHIVE_DIR = os.environ.get(
     "ARCHIVE_DIR", str(Path.home() / "pipeline" / "archive")
 )
 
-# Map a file-name prefix to the ODS table it loads into.
-# (Only Phase 1 sources: 01 master, 05 pharmacy sales, 06 hospital demand.)
+# Map a file-name prefix to the ODS table it loads into and the mart that owns it.
+#   sdi = Phase 1 (Sales & Demand Intelligence)
+#   ier = Phase 2 (Inventory, Expiry & Replenishment)
 SOURCE_MAP = {
-    "01": {"table": "ods.master_data",     "pattern": "01_master_data"},
-    "05": {"table": "ods.pharmacy_sales",  "pattern": "05_pharmacy_sales_data"},
-    "06": {"table": "ods.hospital_demand", "pattern": "06_hospital_demand_data"},
+    "01": {"table": "ods.master_data",           "pattern": "01_master_data",
+           "mart": "sdi"},
+    "05": {"table": "ods.pharmacy_sales",        "pattern": "05_pharmacy_sales_data",
+           "mart": "sdi"},
+    "06": {"table": "ods.hospital_demand",       "pattern": "06_hospital_demand_data",
+           "mart": "sdi"},
+    "02": {"table": "ods.manufacturing",         "pattern": "02_manufacturing_data",
+           "mart": "ier"},
+    "03": {"table": "ods.manufacturer_delivery", "pattern": "03_manufacturer_delivery_data",
+           "mart": "ier"},
+    "04": {"table": "ods.warehouse",             "pattern": "04_warehouse_data",
+           "mart": "ier"},
 }
+MARTS = ("sdi", "ier")
 
 META_COLUMNS = ("etl_batch_id", "source_file", "loaded_at")
 
@@ -62,17 +80,41 @@ META_COLUMNS = ("etl_batch_id", "source_file", "loaded_at")
 # helpers
 # ---------------------------------------------------------------------------
 def detect_source(path) -> dict:
-    """Return {'table':..., 'prefix':...} for a Phase 1 source file, by its name.
-    Raises ValueError if the file is not a recognised Phase 1 source."""
+    """Return {'table':..., 'prefix':..., 'mart':...} for a source file, by name.
+    Raises ValueError if the file is not a recognised source of any mart."""
     name = Path(path).name
     prefix = name[:2]
     info = SOURCE_MAP.get(prefix)
     if not info or info["pattern"] not in name:
-        known = ", ".join(f"{k}_*" for k in SOURCE_MAP)
+        known = ", ".join(f"{k}_*" for k in sorted(SOURCE_MAP))
         raise ValueError(
-            f"'{name}' is not a recognised Phase 1 source file (expected one of: {known})."
+            f"'{name}' is not a recognised source file (expected one of: {known})."
         )
-    return {"table": info["table"], "prefix": prefix}
+    return {"table": info["table"], "prefix": prefix, "mart": info["mart"]}
+
+
+def mart_of(path) -> str | None:
+    """Which mart owns this file - 'sdi', 'ier', or None if it is not a source
+    file at all. Never raises: the ingest DAGs use it to SKIP files that belong
+    to another mart (or to nothing), instead of failing the run."""
+    try:
+        return detect_source(path)["mart"]
+    except ValueError:
+        return None
+
+
+def files_for_mart(paths, mart: str):
+    """Split paths into (mine, other_mart, unknown) for the given mart."""
+    mine, other, unknown = [], [], []
+    for p in paths:
+        m = mart_of(p)
+        if m == mart:
+            mine.append(p)
+        elif m is None:
+            unknown.append(p)
+        else:
+            other.append(p)
+    return mine, other, unknown
 
 
 def file_sha256(path) -> str:

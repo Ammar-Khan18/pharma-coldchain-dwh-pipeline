@@ -1,0 +1,297 @@
+{
+  "uid": "ier-storage",
+  "title": "IER — Storage",
+  "tags": [
+    "ier",
+    "phase2",
+    "storage"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "editable": true,
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "piechart",
+      "title": "Storage share (MB) by source domain",
+      "description": "Latest Phase-2 census: how the footprint splits between 02 manufacturing, 03 delivery, 04 warehouse, the conformed dimensions and the query layer.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT source_domain, sum(size_mb) AS mb\nFROM meta.storage_snapshot\nWHERE mart='ier' AND size_mb IS NOT NULL\n  AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot\n                    WHERE mart='ier' ORDER BY snapshot_at DESC LIMIT 1)\nGROUP BY source_domain ORDER BY mb DESC;"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decmbytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "right"
+        },
+        "pieType": "donut",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "barchart",
+      "title": "Rows per layer",
+      "description": "ODS (raw TEXT) vs mart_ier (published) vs the DuckDB star vs the Parquet partition files - the same data, four times, each for a reason.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 8,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT layer, sum(row_count) AS rows\nFROM meta.storage_snapshot\nWHERE mart='ier' AND row_count IS NOT NULL\n  AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot\n                    WHERE mart='ier' ORDER BY snapshot_at DESC LIMIT 1)\nGROUP BY layer ORDER BY rows DESC;"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "auto",
+        "showValue": "auto",
+        "stacking": "none",
+        "groupWidth": 0.7,
+        "barWidth": 0.9,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single"
+        },
+        "xField": "layer"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "mart_ier size (MB)",
+      "description": "The Postgres serving copy Power BI reads.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 16,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT sum(size_mb) AS mb\nFROM meta.storage_snapshot\nWHERE mart='ier' AND layer='mart'\n  AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot\n                    WHERE mart='ier' ORDER BY snapshot_at DESC LIMIT 1);"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decmbytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Parquet partitions (MB)",
+      "description": "The partitioned FactInventorySnapshot export, measured - not estimated.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 20,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT sum(size_mb) AS mb\nFROM meta.storage_snapshot\nWHERE mart='ier' AND layer='parquet'\n  AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot\n                    WHERE mart='ier' ORDER BY snapshot_at DESC LIMIT 1);"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decmbytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Per-table rows & size (latest IER census)",
+      "description": "Every Phase-2 table in every layer.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "h": 11,
+        "w": 14,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT layer, source_domain AS domain, table_name, row_count AS rows,\n       size_mb AS \"size (MB)\"\nFROM meta.storage_snapshot\nWHERE mart='ier'\n  AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot\n                    WHERE mart='ier' ORDER BY snapshot_at DESC LIMIT 1)\nORDER BY layer, table_name;"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "IER fact date coverage",
+      "description": "The span each fact covers, and how many year-months it spans. This is the panel that shows a monthly refresh actually extended the data.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "h": 11,
+        "w": 10,
+        "x": 14,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT table_name, min_date AS \"min date\", max_date AS \"max date\",\n       distinct_year_months AS \"year-months\"\nFROM meta.storage_snapshot\nWHERE mart='ier' AND distinct_year_months IS NOT NULL\n  AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot\n                    WHERE mart='ier' ORDER BY snapshot_at DESC LIMIT 1)\nORDER BY table_name;"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    }
+  ]
+}

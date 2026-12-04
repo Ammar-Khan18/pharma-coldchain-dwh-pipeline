@@ -15,9 +15,23 @@ HOW
   a half-refreshed mart. Tables are created automatically, and recreated if their
   columns change.
 
+TWO MARTS, ONE SCRIPT (Milestone 3, decision D1)
+  Phase 2 (IER) publishes the same way, out of the same DuckDB file, so this
+  script takes the pair of schemas as arguments instead of hard-coding them:
+
+      duckdb schema `sdi`  ->  postgres schema `mart`      (Phase 1, default)
+      duckdb schema `ier`  ->  postgres schema `mart_ier`   (Phase 2)
+
+  The pairs are declared once in MARTS below and nothing else is accepted. The
+  script can therefore only ever TRUNCATE / DROP inside the target schema it was
+  asked for, and a typo cannot point it at `ods`, `meta`, `public` or the other
+  mart: _check_pair() raises before a connection is opened. Each pair also names
+  its own BI-views file, so publishing one mart never rebuilds the other's views.
+
 WHERE TO RUN
   Ubuntu (WSL), venv active:
-      python ~/pipeline/serving/publish_mart.py
+      python ~/pipeline/serving/publish_mart.py            # sdi  -> mart
+      python ~/pipeline/serving/publish_mart.py ier        # ier  -> mart_ier
   Optional env vars: SDI_DUCKDB (path to .duckdb), IDA_PG_DSN (psycopg2 DSN).
 """
 import os
@@ -35,12 +49,39 @@ PG_DSN = os.environ.get("IDA_PG_DSN",
 SOURCE_SCHEMA = "sdi"
 TARGET_SCHEMA = "mart"
 
-# The Power BI views (sql/postgres/07_bi_views.sql) sit on top of the mart tables
-# this script refreshes. A mart table that changes columns is DROP+recreated below,
-# which Postgres refuses while a view depends on it — so we drop every mart view
-# before touching the tables, then re-run this file (idempotent CREATE + GRANT) in
+SQL_PG = Path(__file__).resolve().parent.parent / "sql" / "postgres"
+
+# The ONLY schema pairs this script will publish, and the BI-views file that
+# belongs to each. The Power BI views sit on top of the mart tables this script
+# refreshes; a mart table whose columns changed is DROP+recreated below, which
+# Postgres refuses while a view depends on it — so we drop that schema's views
+# before touching its tables, then re-run its (idempotent CREATE + GRANT) file in
 # the same transaction, so Power BI always sees fresh views over fresh data.
-BI_VIEWS_SQL = Path(__file__).resolve().parent.parent / "sql" / "postgres" / "07_bi_views.sql"
+MARTS = {
+    "sdi": {"target": "mart",     "views": SQL_PG / "07_bi_views.sql"},
+    "ier": {"target": "mart_ier", "views": SQL_PG / "10_bi_views_ier.sql"},
+}
+
+# Schemas this script must never be allowed to write to, whatever it is asked.
+FORBIDDEN_TARGETS = {"ods", "meta", "stg", "public", "information_schema", "pg_catalog"}
+
+
+def _check_pair(source_schema: str, target_schema: str) -> Path:
+    """Validate the (duckdb schema -> postgres schema) pair and return its views
+    file. Raises before anything is opened, because every destructive statement
+    in publish() is aimed at target_schema."""
+    spec = MARTS.get(source_schema)
+    if spec is None:
+        raise ValueError(
+            f"unknown source schema {source_schema!r}; "
+            f"declare it in MARTS first (known: {sorted(MARTS)})")
+    if target_schema != spec["target"]:
+        raise ValueError(
+            f"refusing to publish duckdb schema {source_schema!r} into "
+            f"{target_schema!r}: MARTS pairs it with {spec['target']!r} only")
+    if target_schema.lower() in FORBIDDEN_TARGETS:
+        raise ValueError(f"refusing to publish into protected schema {target_schema!r}")
+    return spec["views"]
 
 
 def pg_type(duck_type: str) -> str:
@@ -60,7 +101,11 @@ def pg_type(duck_type: str) -> str:
 def publish(duckdb_path=DUCKDB_PATH, pg_dsn=PG_DSN, source_schema=SOURCE_SCHEMA,
             target_schema=TARGET_SCHEMA) -> list[dict]:
     """Copy every table of duckdb `source_schema` into postgres `target_schema`.
-    Returns one dict per table: table, rows, seconds."""
+    Returns one dict per table: table, rows, seconds.
+
+    The pair must be one declared in MARTS, so this function can only ever drop
+    or truncate tables inside the target schema it is paired with."""
+    bi_views_sql = _check_pair(source_schema, target_schema)
     duck = duckdb.connect(str(duckdb_path), read_only=True)
     tables = [r[0] for r in duck.execute(
         "SELECT table_name FROM information_schema.tables "
@@ -78,6 +123,7 @@ def publish(duckdb_path=DUCKDB_PATH, pg_dsn=PG_DSN, source_schema=SOURCE_SCHEMA,
             # Drop the BI views first: they depend on the mart tables, and the
             # DROP TABLE below (for a changed column list) would fail otherwise.
             # They are recreated from BI_VIEWS_SQL after the tables are refreshed.
+            cur.execute(f"CREATE SCHEMA IF NOT EXISTS {target_schema}")
             cur.execute("SELECT table_name FROM information_schema.views "
                         "WHERE table_schema = %s", (target_schema,))
             for (view,) in cur.fetchall():
@@ -125,10 +171,10 @@ def publish(duckdb_path=DUCKDB_PATH, pg_dsn=PG_DSN, source_schema=SOURCE_SCHEMA,
             # Recreate the Power BI views over the freshly-published tables (same
             # transaction, so Power BI never sees tables without their views). The
             # file is idempotent (DROP VIEW IF EXISTS ... CREATE ... GRANT).
-            if BI_VIEWS_SQL.exists():
-                cur.execute(BI_VIEWS_SQL.read_text(encoding="utf-8"))
+            if bi_views_sql.exists():
+                cur.execute(bi_views_sql.read_text(encoding="utf-8"))
             else:
-                print(f"WARNING: {BI_VIEWS_SQL} not found; BI views NOT recreated.",
+                print(f"WARNING: {bi_views_sql} not found; BI views NOT recreated.",
                       file=sys.stderr)
             # leaving the `with pg` block commits everything at once
         with pg, pg.cursor() as cur:
@@ -141,7 +187,12 @@ def publish(duckdb_path=DUCKDB_PATH, pg_dsn=PG_DSN, source_schema=SOURCE_SCHEMA,
 
 
 if __name__ == "__main__":
-    out = publish()
+    # one optional argument: the DuckDB schema to publish (default sdi).
+    src = sys.argv[1] if len(sys.argv) > 1 else SOURCE_SCHEMA
+    if src not in MARTS:
+        sys.exit(f"usage: publish_mart.py [{' | '.join(sorted(MARTS))}]")
+    tgt = MARTS[src]["target"]
+    out = publish(source_schema=src, target_schema=tgt)
     for r in out:
         print(f"{r['table']:<35} {r['rows']:>10,} rows  {r['seconds']:>7.3f} s")
-    print(f"Published {len(out)} tables to Postgres schema '{TARGET_SCHEMA}'.")
+    print(f"Published {len(out)} tables from DuckDB '{src}' to Postgres schema '{tgt}'.")

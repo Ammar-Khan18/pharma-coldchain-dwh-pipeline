@@ -1,6 +1,6 @@
 {
   "uid": "sdi-query-performance",
-  "title": "SDI \u2014 Query Performance",
+  "title": "SDI — Query Performance",
   "tags": [
     "sdi",
     "phase1",
@@ -47,7 +47,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT widget,\n       round(avg(duration_ms) FILTER (WHERE query_name LIKE '%\\_base' AND query_name NOT LIKE '%month\\_base'),2) AS base_ms,\n       round(avg(duration_ms) FILTER (WHERE query_name LIKE '%\\_agg'),2)  AS agg_ms\nFROM meta.query_log\nWHERE status='SUCCESS'\n  AND (query_name LIKE '%\\_agg' OR (query_name LIKE '%\\_base' AND query_name NOT LIKE '%month\\_base'))\n  AND $__timeFilter(executed_at)\nGROUP BY widget ORDER BY widget;"
+          "rawSql": "SELECT widget,\n       round(avg(duration_ms) FILTER (WHERE query_name LIKE '%\\_base' AND query_name NOT LIKE '%month\\_base'),2) AS base_ms,\n       round(avg(duration_ms) FILTER (WHERE query_name LIKE '%\\_agg'),2)  AS agg_ms\nFROM meta.query_log\nWHERE mart = 'sdi' AND status='SUCCESS'\n  AND (query_name LIKE '%\\_agg' OR (query_name LIKE '%\\_base' AND query_name NOT LIKE '%month\\_base'))\n  AND $__timeFilter(executed_at)\nGROUP BY widget ORDER BY widget;"
         }
       ],
       "fieldConfig": {
@@ -97,7 +97,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT count(*) AS queries_today\nFROM meta.query_log WHERE executed_at::date = current_date;"
+          "rawSql": "SELECT count(*) AS queries_today\nFROM meta.query_log WHERE mart = 'sdi' AND executed_at::date = current_date;"
         }
       ],
       "fieldConfig": {
@@ -124,7 +124,7 @@
       "id": 3,
       "type": "stat",
       "title": "Query error rate",
-      "description": "Failed queries \u00f7 total queries \u00d7 100 in the selected range.",
+      "description": "Failed queries ÷ total queries × 100 in the selected range.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "ida_postgres"
@@ -145,7 +145,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT round(100.0*count(*) FILTER (WHERE status='FAILED')/nullif(count(*),0),2) AS error_rate_pct\nFROM meta.query_log WHERE $__timeFilter(executed_at);"
+          "rawSql": "SELECT round(100.0*count(*) FILTER (WHERE status='FAILED')/nullif(count(*),0),2) AS error_rate_pct\nFROM meta.query_log WHERE mart = 'sdi' AND $__timeFilter(executed_at);"
         }
       ],
       "fieldConfig": {
@@ -193,7 +193,7 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT date_trunc('hour', executed_at) AS time, count(*) AS queries\nFROM meta.query_log WHERE $__timeFilter(executed_at)\nGROUP BY 1 ORDER BY 1;"
+          "rawSql": "SELECT date_trunc('hour', executed_at) AS time, count(*) AS queries\nFROM meta.query_log WHERE mart = 'sdi' AND $__timeFilter(executed_at)\nGROUP BY 1 ORDER BY 1;"
         }
       ],
       "fieldConfig": {
@@ -245,7 +245,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT executed_at AS \"time\", widget, query_name AS \"query\", error_message AS \"error\"\nFROM meta.query_log WHERE status='FAILED'\nORDER BY executed_at DESC LIMIT 20;"
+          "rawSql": "SELECT executed_at AS \"time\", widget, query_name AS \"query\", error_message AS \"error\"\nFROM meta.query_log WHERE mart = 'sdi' AND status='FAILED'\nORDER BY executed_at DESC LIMIT 20;"
         }
       ],
       "fieldConfig": {
@@ -284,7 +284,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT CASE query_name\n         WHEN 'q1_channel_margin_month_base' THEN 'DuckDB table (indexed)'\n         WHEN 'q1_channel_margin_partitioned' THEN 'Parquet partition (storage/access, not faster)'\n       END AS access_path,\n       round(avg(duration_ms)::numeric,2) AS avg_ms, count(*) AS runs\nFROM meta.query_log\nWHERE query_name IN ('q1_channel_margin_month_base','q1_channel_margin_partitioned')\n  AND status='SUCCESS'\nGROUP BY query_name ORDER BY avg_ms;"
+          "rawSql": "SELECT CASE query_name\n         WHEN 'q1_channel_margin_month_base' THEN 'DuckDB table (indexed)'\n         WHEN 'q1_channel_margin_partitioned' THEN 'Parquet partition (storage/access, not faster)'\n       END AS access_path,\n       round(avg(duration_ms)::numeric,2) AS avg_ms, count(*) AS runs\nFROM meta.query_log\nWHERE mart = 'sdi' AND query_name IN ('q1_channel_margin_month_base','q1_channel_margin_partitioned')\n  AND status='SUCCESS'\nGROUP BY query_name ORDER BY avg_ms;"
         }
       ],
       "fieldConfig": {

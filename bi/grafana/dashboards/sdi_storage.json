@@ -1,6 +1,6 @@
 {
   "uid": "sdi-storage",
-  "title": "SDI \u2014 Storage",
+  "title": "SDI — Storage",
   "tags": [
     "sdi",
     "phase1",
@@ -47,7 +47,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT source_domain, sum(size_mb) AS mb\nFROM meta.storage_snapshot\nWHERE etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot ORDER BY snapshot_at DESC LIMIT 1)\n  AND size_mb IS NOT NULL\nGROUP BY source_domain ORDER BY mb DESC;"
+          "rawSql": "SELECT source_domain, sum(size_mb) AS mb\nFROM meta.storage_snapshot\nWHERE mart = 'sdi' AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot WHERE mart = 'sdi' ORDER BY snapshot_at DESC LIMIT 1)\n  AND size_mb IS NOT NULL\nGROUP BY source_domain ORDER BY mb DESC;"
         }
       ],
       "fieldConfig": {
@@ -107,7 +107,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT source_domain, sum(row_count) AS rows\nFROM meta.storage_snapshot\nWHERE etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot ORDER BY snapshot_at DESC LIMIT 1)\n  AND layer='mart' AND row_count IS NOT NULL\nGROUP BY source_domain ORDER BY rows DESC;"
+          "rawSql": "SELECT source_domain, sum(row_count) AS rows\nFROM meta.storage_snapshot\nWHERE mart = 'sdi' AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot WHERE mart = 'sdi' ORDER BY snapshot_at DESC LIMIT 1)\n  AND layer='mart' AND row_count IS NOT NULL\nGROUP BY source_domain ORDER BY rows DESC;"
         }
       ],
       "fieldConfig": {
@@ -167,7 +167,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT sum(row_count) AS total_rows\nFROM meta.storage_snapshot\nWHERE etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot ORDER BY snapshot_at DESC LIMIT 1);"
+          "rawSql": "SELECT sum(row_count) AS total_rows\nFROM meta.storage_snapshot\nWHERE mart = 'sdi' AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot WHERE mart = 'sdi' ORDER BY snapshot_at DESC LIMIT 1);"
         }
       ],
       "fieldConfig": {
@@ -215,7 +215,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT sum(size_mb) AS pg_mb\nFROM meta.storage_snapshot\nWHERE etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot ORDER BY snapshot_at DESC LIMIT 1)\n  AND layer IN ('ods','meta','mart');"
+          "rawSql": "SELECT sum(size_mb) AS pg_mb\nFROM meta.storage_snapshot\nWHERE mart = 'sdi' AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot WHERE mart = 'sdi' ORDER BY snapshot_at DESC LIMIT 1)\n  AND layer IN ('ods','meta','mart');"
         }
       ],
       "fieldConfig": {
@@ -263,7 +263,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT sum(size_mb) AS duckdb_mb\nFROM meta.storage_snapshot\nWHERE etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot ORDER BY snapshot_at DESC LIMIT 1)\n  AND source_domain='duckdb_file';"
+          "rawSql": "SELECT sum(size_mb) AS duckdb_mb\nFROM meta.storage_snapshot\nWHERE mart = 'sdi' AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot WHERE mart = 'sdi' ORDER BY snapshot_at DESC LIMIT 1)\n  AND source_domain='duckdb_file';"
         }
       ],
       "fieldConfig": {
@@ -311,7 +311,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT layer, source_domain AS domain, table_name, row_count AS rows, size_mb AS \"size (MB)\"\nFROM meta.storage_snapshot\nWHERE etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot ORDER BY snapshot_at DESC LIMIT 1)\nORDER BY layer, table_name;"
+          "rawSql": "SELECT layer, source_domain AS domain, table_name, row_count AS rows, size_mb AS \"size (MB)\"\nFROM meta.storage_snapshot\nWHERE mart = 'sdi' AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot WHERE mart = 'sdi' ORDER BY snapshot_at DESC LIMIT 1)\nORDER BY layer, table_name;"
         }
       ],
       "fieldConfig": {
@@ -350,7 +350,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT table_name, min_date AS \"min date\", max_date AS \"max date\",\n       distinct_year_months AS \"year-months\"\nFROM meta.storage_snapshot\nWHERE etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot ORDER BY snapshot_at DESC LIMIT 1)\n  AND distinct_year_months IS NOT NULL\nORDER BY table_name;"
+          "rawSql": "SELECT table_name, min_date AS \"min date\", max_date AS \"max date\",\n       distinct_year_months AS \"year-months\"\nFROM meta.storage_snapshot\nWHERE mart = 'sdi' AND etl_batch_id=(SELECT etl_batch_id FROM meta.storage_snapshot WHERE mart = 'sdi' ORDER BY snapshot_at DESC LIMIT 1)\n  AND distinct_year_months IS NOT NULL\nORDER BY table_name;"
         }
       ],
       "fieldConfig": {

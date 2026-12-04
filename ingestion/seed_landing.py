@@ -9,8 +9,16 @@ just arrived. Use this for the very first load and for demo refreshes.
     05_pharmacy_sales_data.csv
     06_hospital_demand_data.csv
 
+Phase 2 (IER) adds a second set, seeded the same way:
+
+    02_manufacturing_data.csv
+    03_manufacturer_delivery_data.csv
+    04_warehouse_data.csv
+
 RUN (Ubuntu/WSL, venv active):
-    python ~/pipeline/ingestion/seed_landing.py
+    python ~/pipeline/ingestion/seed_landing.py            # phase1 (default)
+    python ~/pipeline/ingestion/seed_landing.py phase2     # the IER baseline
+    python ~/pipeline/ingestion/seed_landing.py all
 
 Env vars:
     SOURCE_DIR    where the master CSVs live  (default: ~/pipeline/data)
@@ -30,11 +38,26 @@ PHASE1_FILES = [
     "06_hospital_demand_data.csv",
 ]
 
+# Phase 2 (IER) baseline sources, in dependency order: 02 feeds 03 feeds 04.
+PHASE2_FILES = [
+    "02_manufacturing_data.csv",
+    "03_manufacturer_delivery_data.csv",
+    "04_warehouse_data.csv",
+]
 
-def seed() -> list[Path]:
+FILE_SETS = {"phase1": PHASE1_FILES, "phase2": PHASE2_FILES,
+             "sdi": PHASE1_FILES, "ier": PHASE2_FILES,
+             "all": PHASE1_FILES + PHASE2_FILES}
+
+
+def seed(which: str = "phase1") -> list[Path]:
+    files = FILE_SETS.get(which)
+    if files is None:
+        raise SystemExit(f"unknown file set '{which}' (choose one of: "
+                         f"{', '.join(sorted(FILE_SETS))})")
     LANDING_DIR.mkdir(parents=True, exist_ok=True)
     copied = []
-    for name in PHASE1_FILES:
+    for name in files:
         src = SOURCE_DIR / name
         if not src.exists():
             print(f"MISSING  {src} — skipped", file=sys.stderr)
@@ -49,4 +72,4 @@ def seed() -> list[Path]:
 
 
 if __name__ == "__main__":
-    seed()
+    seed(sys.argv[1] if len(sys.argv) > 1 else "phase1")
