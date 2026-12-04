@@ -242,13 +242,7 @@ def build_page(pid, display, idx):
         add(hb)
 
     # --- body: two rows -----------------------------------------------------
-    story = place(tpl("story"), "story", 924, 232, 340, 250, 2)
-    kicker, head, body = sp["story"]
-    set_text(story, [{"textRuns": [run(kicker, 9, "#E0A080", True)]},
-                     {"textRuns": [run(head, 18, "#FFFFFF", font="Georgia")]},
-                     {"textRuns": [run(" ", 6, "#FFFFFF")]},
-                     {"textRuns": [run(body, 9, "#EADBD3")]}])
-    add(story)
+    # (the brown story panel was removed; its text stays in SPEC["story"] for the docs)
     for d in body_visuals(pid):
         add(d)
     return V
@@ -286,7 +280,7 @@ def table(name, pos, ttl, alt_text, cols):
     return d
 
 
-ROW2 = (244, 232, 664, 250, 1, 20)
+ROW2 = (244, 232, 1020, 250, 1, 20)  # full width: no story panel
 ROW3L = (244, 498, 664, 206, 1, 21)
 ROW3R = (924, 498, 340, 206, 1, 22)
 

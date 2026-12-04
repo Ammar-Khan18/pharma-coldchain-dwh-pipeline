@@ -110,7 +110,8 @@ Layout revision (same style as the SDI v5 report):
 - The slicers moved into a FILTERS panel in the left sidebar. Category slicers are
   checkbox lists with "Select all", so any number of values can be picked. PERIOD
   (pages 3 and 4) is a date-range slider with from/to boxes.
-- The "How to read" box in the sidebar was removed.
+- The "How to read" box in the sidebar and the brown story panel on the right were
+  removed; the top chart now spans the full width.
 
 Then refreshed to the 2026-02 data (as of 28 Feb 2026: 828,815 packs, $1,780,971.94,
 2 stockouts, 1 at risk, $7,618 / 1,509 packs / 3 lots expiring ≤ 90 days, FEFO 96.42 / 50.46,
