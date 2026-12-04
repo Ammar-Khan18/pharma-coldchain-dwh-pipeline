@@ -97,7 +97,7 @@ SPEC = {
                "agg_wh_med_day, which fills every missing warehouse × medicine day with "
                "zero. Status compares days of cover with the median replenishment lead time "
                "(computed from the delivery data) and flags > 90 days as overstock."),
-        how="Pick a warehouse or therapeutic class at the top. Cards always show the latest snapshot."),
+        how="Filter by warehouse or class. Cards show the latest snapshot."),
     "page2": dict(
         title="Near-Expiry Risk Matrix",
         subtitle="30 / 60 / 90-day buckets · value at batch cost (CostPerReleasedPackUSD)",
@@ -112,7 +112,7 @@ SPEC = {
                "packs × the batch's own cost per released pack (assumption: the other cost "
                "bases in the source give values about 3× higher). Most stock sits in the "
                "> 90 days bucket; the action list is the 0-30 and 31-60 rows."),
-        how="Cards and the bucket chart use the latest snapshot; the line shows the trend per day."),
+        how="Cards and bucket chart: latest snapshot. Line: daily trend."),
     "page3": dict(
         title="FEFO Compliance per Warehouse",
         subtitle="What the WMS reports vs what we measure on days with a real choice",
@@ -128,7 +128,7 @@ SPEC = {
                "counts days with 2+ lots, and calls it a violation when a later-expiring lot "
                "shipped while an earlier one still had stock. Neither is “true”: both are "
                "shown with their own denominator."),
-        how="Pick a warehouse or year. Percentages are re-computed from counts, never averaged."),
+        how="Filter by warehouse or year. % are recomputed from counts."),
     "page4": dict(
         title="Replenishment & Supply Pipeline",
         subtitle="Batches released → shipped → received · on-time % and lead time",
@@ -143,7 +143,7 @@ SPEC = {
                "manufacturing side and the delivery side are separate rows (side column). "
                "Slicing by warehouse correctly drops released packs to zero. Lead time is the "
                "line-weighted average of dispatch → actual delivery."),
-        how="Pick a class or year. Each refresh adds a month of batches and shipments."),
+        how="Filter by class or year. Each refresh adds one month."),
 }
 
 
@@ -182,7 +182,7 @@ def build_page(pid, display, idx):
         c["visual"]["objects"]["labels"][0]["properties"]["fontSize"] = L(size)
         alt(c, meas)
         add(c)
-    how = place(tpl("sb_howto"), "sb_howto", 16, 606, 188, 98, 2)
+    how = place(tpl("sb_howto"), "sb_howto", 16, 604, 188, 110, 2)
     set_text(how, [{"textRuns": [run("How to read", 10, "#FFFFFF", True)]},
                    {"textRuns": [run(sp["how"], 8, "#B9A59C")]}])
     add(how)

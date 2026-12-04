@@ -103,9 +103,20 @@ texts that fit the sidebar, and the page-2 action list now shows only lots expir
 within 90 days (`Action Lots/Packs/Value` measures).
 Saved as `Milestone-3-Deliverables/ier_inventory.pbix` (copy in `bi/powerbi/`).
 
-## 6. Still open
+Screenshots of the 4 pages: `Milestone-3-Deliverables/screenshots/ier_p1..p4_*.png`.
 
-* Screenshots of the 4 IER pages (full-screen Reading view) for the report and video.
+## 6. Grafana (Windows, portable 13.3.1)
+
+| # | Problem | Cause | Fix |
+|---|---|---|---|
+| P36 | No dashboards in Grafana on this laptop; the log repeats `failed to walk provisioned dashboards ... /var/lib/grafana/dashboards/ida` | `provisioning/dashboards/ida.yaml` points at the Linux install path; `start_grafana.ps1` used the repo provisioning folder as-is | `scripts/start_grafana.ps1` now writes its own provisioning folder in `C:\IDA-data\grafana\provisioning` (datasource copied from the repo, dashboard provider pointing at `bi\grafana\dashboards`). All 9 dashboards (4 SDI + 5 IER) load at startup in folder "IDA Pipeline", no admin login or import script needed. The Linux yaml is unchanged |
+
+Every panel query re-run as `bi_reader`: all return data except 3 that are empty by
+design at baseline (generated refreshes, IER query errors, SDI query errors).
+Open Grafana at `http://127.0.0.1:3000` (it listens on 127.0.0.1 only; `localhost` can
+resolve to IPv6 first).
+
+## 7. Still open
 * Stale Airflow metadata from `dags test` (3 queued `ier_ingest`, 2 queued `sdi_ingest`,
   1 `sdi_transform` stuck "running", 13 Asset-queue entries) would start on the next
   scheduler start: clear before the demo.
