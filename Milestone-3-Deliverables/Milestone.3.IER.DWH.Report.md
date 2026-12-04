@@ -81,12 +81,17 @@ loses the trust of the people who work in it.
 | Query layer | A trailing-window average must use a **configured** window length, but DuckDB requires literal frame boundaries in `RANGE BETWEEN … PRECEDING`. | Replace the window function with a self-join on the dense series: `date_diff('day', w.d, d.d) BETWEEN 0 AND (SELECT trailing_days FROM thr) - 1`. A join condition may read the config table, so no number is typed into the SQL. |
 | Generator | The second rehearsed refresh **failed a model test**: two shipment lines had two warehouse lots each. The `--bad-rows` injector copies a real row and corrupts one field, giving it a fresh order id but **keeping the copied `ProductionBatchID`** — and because the ODS is append-only it keeps rejected rows, so a generator query that joins delivery lines to manufacturing on the batch id **fanned every line waiting on the dock out into two lots**. | Three fixes: a bad row now gets a fresh value for *every* business key it carries; the generator's join reads a de-duplicated subquery, so it cannot fan out even against an older ODS; and the lot-opening loop keeps a `seen` set, so one delivery line can only ever open one lot. |
 | Generator | The first re-run of that fix *looked* right but was silently wrong: a one-character SQL quoting slip made both refreshes print `state: ODS unreadable …; falling back to the baseline CSVs` and regenerate from the baseline's own end instead of from the warehouse. | `load_state()` no longer wraps the whole ODS read in one `try/except`. Once the ODS is known to hold history, a query error **stops the run**. A fallback that hides an error is worse than the error. |
+| Validation | Rehearsing on a second machine, the `2026-02` refresh **doubled** the quarantine (`ods.rejected_rows` 3 → 6) and the B1 / D1 / W3 rule counts, with no new bad rows to explain it. `ier_10_validate.sql` treats "not yet in the fact" as *new*, and a rejected row never reaches the fact — so the same bad row was rejected and counted again on every later run. | `new_rows` also excludes rows already quarantined, matched on **natural key + the ingest batch that loaded the row** (`raw_row->>'etl_batch_id'`). The key alone is not enough: B1 / D1 bad rows have an *empty* key, and matching `''` would have silently dropped every future empty-key row instead of rejecting it. |
+| Generator | On that second machine, `ier_generate` for `2026-02` crashed with `month must be in 1..12, not 13`. It reads its carry-forward state from the append-only ODS, which still held `2026-01`'s deliberately bad row (`SnapshotDate = '2026-13-45'`, rule W3); the date regex accepted it and it won `max(SnapshotDate)`. | Carry-forward state (last date, open lots, pending lines) is built only from rows that **passed validation**: a valid date (`pg_input_is_valid`) and not quarantined, same key + batch match. Identifier sequences still read every row, so new ids never collide with rejected ones. The same root cause as the fan-out above: the ODS keeps rows the warehouse refused. |
+| Query layer | `ier_query` failed on a refresh with `base and agg variants disagree`: average days of cover 397.73 vs 397.72. The base query averages depletion with a self-join, the aggregate with a window function; a different float summation order moved one value across a rounding boundary, and the check compared floats exactly. | Keys, counts and DECIMAL money are still compared exactly; floats with a 0.011 tolerance. Left as it was, the check would have failed at random, possibly during the live demo. |
+| Observability | Two IER Grafana panels ("Rows in the IER ODS", "Rejected rows by source and rule") showed `permission denied for schema ods`. They queried `ods.*`, which the read-only `bi_reader` login deliberately cannot see. | Both read `meta.*` instead: ODS rows = `sum(rows_loaded)` of successful IER loads in `meta.batch_log` (equal, because the ODS is append-only), and rejections from `meta.dq_log`. The access rule stays as it is. |
 
-> **What these had in common.** Six of the nine were *quiet* — a plausible number, a dashboard
-> that still rendered, a file that still parsed. The two that cost the most time were not
-> typos but **assumptions about a neighbouring layer**: that the ODS holds only valid rows, and
-> that a shared landing zone is harmless. Both were caught by a test or a rehearsal, not by
-> reading the code.
+> **What these had in common.** Seven of the thirteen were *quiet*: a plausible number, a
+> dashboard that still rendered, a file that still parsed. The ones that cost the most time
+> were not typos but **assumptions about a neighbouring layer**: that the ODS holds only valid
+> rows (three separate bugs), and that a shared landing zone is harmless. All were caught by a
+> test or a rehearsal, not by reading the code, and four only by rehearsing a second time on a
+> clean machine.
 
 ---
 
@@ -215,6 +220,13 @@ show the hand-over working: `2026-01` carried 133 open lots forward and opened 4
 of them for shipment lines that were already on the dock** when the baseline ended; `2026-02`
 carried 139 forward and opened 35 (33 from the dock). After both refreshes the ODS holds 121,980
 rows in 105.14 MB, `mart_ier` 447,610 rows in 65.43 MB, and the Parquet copy 38 files in 4.12 MB.
+
+**Second machine.** The same rehearsal was repeated from a clean reset on a second laptop,
+with the four fixes at the end of §3. The fact tables came out identical (561 → 585 → 601
+batches, 999 → 1,041 → 1,071 shipment lines, 112,184 → 116,443 → 120,304 lot-days), 25 / 25
+tests passed on every load, and the quarantine grew by exactly one row per file per refresh
+(0 → 3 → 6) instead of doubling. Because the generator is seeded by period, the demo
+reproduces these numbers.
 
 [SCREENSHOT: Grafana — IER Batch Ingestion dashboard after both refreshes]
 [SCREENSHOT: Power BI — IER Operations, page 1 (Stock Health)]
