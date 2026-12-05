@@ -1,0 +1,322 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[margin=2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage{multicol}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage[most]{tcolorbox}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+
+% ---------------------------------------------------------------- palette
+\definecolor{brown}{HTML}{4A2C24}
+\definecolor{copper}{HTML}{C8643B}
+\definecolor{mute}{HTML}{8C8C8C}
+\definecolor{stone}{HTML}{8E7A70}
+\definecolor{slate}{HTML}{3C6A8C}
+\definecolor{plum}{HTML}{6B3F63}
+\definecolor{moss}{HTML}{55703F}
+\definecolor{rust}{HTML}{A4473A}
+
+\setlist{itemsep=1pt, topsep=3pt}
+\setlength{\parskip}{5pt}
+\setlength{\parindent}{0pt}
+\setlength{\columnsep}{16pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+% ---------------------------------------------------------------- captions: "Figure 1: Title. description"
+\DeclareCaptionFont{copperbf}{\color{copper}\bfseries}
+\DeclareCaptionFont{mutetext}{\color{mute}}
+\captionsetup{labelfont=copperbf, textfont=mutetext, font=small, skip=4pt}
+\newcommand{\ctitle}[1]{\textbf{\color{brown}#1}}
+
+% ---------------------------------------------------------------- section header
+\newcounter{sec}
+\newcommand{\Sec}[2]{%
+  \par\vspace{10pt}\stepcounter{sec}%
+  \noindent{\color{brown}\rule{\linewidth}{0.8pt}}\\[1pt]
+  \noindent{\large\bfseries\color{brown}Section \arabic{sec}\quad #1}\hfill{\small\color{mute}#2}\\[-7pt]
+  \noindent{\color{copper}\rule{\linewidth}{0.4pt}}\par\vspace{4pt}}
+
+% ---------------------------------------------------------------- habit heading and layer tag
+\newcommand{\hab}[2]{\textcolor{copper}{\textbf{#1\enspace #2}}}
+\newcommand{\ltag}[2]{\tikz[baseline=(t.base)]\node[fill=#1, text=white, rounded corners=1.5pt,
+  inner xsep=3pt, inner ysep=1pt, font=\fontsize{5.5}{6}\selectfont] (t) {\MakeUppercase{#2}};}
+
+\begin{document}
+
+% ================================================================ title
+{\fontsize{20}{24}\selectfont\bfseries\color{brown} Phase Two Milestone 3 Report}\\[2pt]
+{\large\color{copper} Pharma Cold Chain IER Mart}\\[8pt]
+{\small Ammar Khan (ERP 29296) \quad$\bullet$\quad Sumaiya Batool (ERP 29295) \quad$\bullet$\quad Zainab Irfan (ERP 29091)}\\[-2pt]
+{\color{copper}\rule{\linewidth}{0.6pt}}
+
+% ================================================================ 1
+\Sec{The stack}{where the IER mart sits}
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={fill=#1, text=white, rounded corners=1.5pt, minimum height=8mm, align=center,
+              font=\scriptsize, inner xsep=5pt},
+  arr/.style={-{Stealth[length=1.6mm]}, color=copper}]
+\node[box=stone] (a) {CSV sources\\[-1pt]{\tiny 02 / 03 / 04}};
+\node[box=brown, right=3mm of a] (b) {Postgres ODS\\[-1pt]{\tiny raw + rejects}};
+\node[box=brown, right=3mm of b] (c) {DuckDB \texttt{ier}\\[-1pt]{\tiny 9 dims + 4 facts}};
+\node[box=brown, right=3mm of c] (d) {Aggregates\\[-1pt]{\tiny 4 tables + Parquet}};
+\node[box=copper, right=3mm of d] (e) {\textbf{mart\_ier} views\\[-1pt]{\tiny 8 BI views}};
+\node[box=slate, right=3mm of e] (f) {Power BI\\[-1pt]{\tiny 4 pages}};
+\node[box=plum, right=3mm of f] (g) {Grafana\\[-1pt]{\tiny 5 dashboards}};
+\foreach \x/\y in {a/b,b/c,c/d,d/e,e/f,f/g} \draw[arr] (\x)--(\y);
+\end{tikzpicture}
+\end{center}
+
+Phase 2 adds the Inventory, Expiry \& Replenishment mart from three more source files: 02
+manufacturing, 03 manufacturer delivery and 04 warehouse. It answers what we are holding, what is
+about to expire, and what we have to re-order. It runs on the same Airflow, the same Postgres and
+the same DuckDB file as Phase 1, in its own \texttt{ier} schema. The conformed \texttt{DimMedicine},
+\texttt{DimDate} and \texttt{DimLocation} are read from Phase 1, not copied. Because DuckDB allows
+only one writer, every DuckDB task in both phases now shares one Airflow pool with one slot. That
+was the only change Phase 1 needed, and all 19 of its tests still pass.
+
+\IfFileExists{figures/airflow_grid.png}{%
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\linewidth]{figures/airflow_grid.png}
+\caption{\ctitle{Airflow.} The four IER DAGs chained through Assets, one refresh end to end.}
+\end{figure}}{}
+
+% ================================================================ 2
+\Sec{Problem-solving approach for the warehouse}{requirement (b)}
+
+Five habits shaped how we worked. Most of the problems in Section 3 came from a gap in one of them,
+and were fixed by going back to it.
+
+\begin{multicols}{2}
+\hab{1}{Look at the data before designing.} We profiled all three files first. That found four
+things that would have broken later: file 04 only has a row on days a lot held stock, expiry dates
+run to 2029 (past our calendar), three reason columns contain the word \texttt{None} instead of
+being empty, and the data ends in December 2025, five months before the SDI data.
+
+\hab{2}{Let the grain pick the fact type.} Batches and shipment lines are transactions. The daily
+lot stock is a periodic snapshot. A shipment line is an accumulating snapshot: dispatched, promised,
+delivered, then stocked, and the last step is filled in by a later refresh.
+
+\hab{3}{Give sparse data a dense partner.} A stockout is a \emph{missing} row in file 04, so no
+filter on the fact can find it. We built a dense warehouse $\times$ medicine $\times$ day table
+(195,722 rows against the fact's 112,184) and count stockouts there.
+
+\hab{4}{Keep every threshold in one file.} Days of cover, the overstock limit, the expiry buckets
+and the FEFO rule all live in \texttt{config/ier\_thresholds.yaml}. No number is typed into SQL
+twice. The stockout horizon is computed from the data: the median lead time, 2 days.
+
+\hab{5}{When the source disagrees, publish both.} File 04 has its own FEFO compliance flag. We kept
+it, computed our own, and show both with the reason they differ (Section 5). Quietly replacing a
+source number is how a warehouse loses the trust of the people who use it.
+\end{multicols}
+
+% ================================================================ 3
+\needspace{0.5\textheight}
+\Sec{Implementation problems and solutions}{requirement (a)}
+
+{\small
+\begin{tabularx}{\linewidth}{@{}l L L@{}}
+\toprule
+\textbf{Layer} & \textbf{Problem} & \textbf{Solution}\\
+\midrule
+\ltag{slate}{ingest} & Phase 1 ingest crashed when an IER file landed in the shared folder & Each ingest DAG now takes only its own files and logs the rest\\
+\ltag{brown}{transform} & DuckDB refused the update that closes a shipment line's last milestone & Work out the date in a staging table first, then update from that one table\\
+\ltag{plum}{grafana} & The graded Phase 1 dashboards started picking up IER rows & Added a \texttt{mart = 'sdi'} filter to all 24 panel queries, inner queries included\\
+\ltag{copper}{serving} & Publishing failed: Postgres has no \texttt{round()} for a double & Cast to \texttt{numeric} before rounding in the BI views\\
+\ltag{rust}{dags} & A DAG imported itself instead of its library (same file name) & Renamed the library; a library never shares its DAG's name now\\
+\ltag{plum}{grafana} & The storage census counted delivery rows as manufacturing (1,560 rows) & Check for delivery first; it now reports 561 / 999 / 112,184\\
+\ltag{moss}{query} & DuckDB window frames need fixed numbers, but our window comes from config & Replaced the window with a self-join that reads the config table\\
+\ltag{rust}{generator} & A refresh failed a test: one shipment line opened two lots & Bad rows get fresh keys, the join is de-duplicated, one line opens one lot\\
+\ltag{rust}{generator} & A quoting slip made refreshes silently restart from the baseline CSVs & A query error now stops the run instead of falling back quietly\\
+\ltag{slate}{validate} & On a second laptop, the same bad rows were rejected again every refresh & Skip rows already quarantined, matched on key and ingest batch\\
+\ltag{rust}{generator} & A deliberately bad date (\texttt{2026-13-45}) crashed the next refresh & Carry-forward state reads only rows that passed validation\\
+\ltag{moss}{query} & The raw and aggregate answers differed by 0.01 from float rounding & Compare keys, counts and money exactly; floats within 0.011\\
+\ltag{plum}{grafana} & Two panels showed \emph{permission denied}: the read-only login cannot see the ODS & Read the same numbers from the \texttt{meta} logs instead\\
+\bottomrule
+\end{tabularx}
+}
+
+% ================================================================ 4
+\Sec{Verification harness}{what is checked, and by what}
+
+{\small
+\begin{tabularx}{\linewidth}{@{}l l L@{}}
+\toprule
+\textbf{Layer} & \textbf{Check} & \textbf{Catches}\\
+\midrule
+ODS & 49 validation rules (REJECT / WARN) & Bad dates, missing keys, broken balances\\
+Model & 25 model tests + one gate task & Orphan keys, duplicate grain, lot $\leftrightarrow$ line mapping, gaps in the dense table\\
+Phase 1 & Regression test inside the IER transform & Any change to a Phase 1 fact\\
+Query & Raw and aggregate variants must match & An aggregate that answers a different question\\
+Refresh & New ODS rows = rows loaded + rows rejected & Rows lost or counted twice\\
+Census & Rows and MB per table after every run & A table growing when it should not\\
+\bottomrule
+\end{tabularx}
+}
+
+Every check runs inside the pipeline, so a refresh cannot finish with a failing test. They do not
+prove a number is the right business answer, but they caught every one of the problems above
+before a dashboard showed it.
+
+\begin{tcolorbox}[enhanced, colback=brown, colframe=brown, coltext=white, arc=2pt,
+  left=8pt, right=8pt, top=6pt, bottom=6pt, fontupper=\small]
+{\color{copper}\footnotesize\bfseries WHAT THESE PROBLEMS HAD IN COMMON}\par\smallskip
+\textbf{Most of them were quiet.} Seven of the thirteen gave no error: a believable number, a
+dashboard that still drew, a file that still loaded. That is why ``it runs'' stopped being good
+enough for us.\par\smallskip
+\textbf{The costly ones were assumptions about the next layer.} Three separate bugs came from
+assuming the ODS only holds valid rows. It does not: it keeps the rows we rejected, on purpose.\par\smallskip
+\textbf{Rehearsing twice paid off.} Four problems only appeared when we ran the whole refresh again
+from a clean reset on a second laptop.
+\end{tcolorbox}
+
+% ================================================================ 5
+\needspace{0.5\textheight}
+\Sec{The model}{four facts, nine dimensions}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{figures/ier_star_schema.png}
+\caption{\ctitle{IER fact constellation.} Four facts share the conformed Phase 1 dimensions and six new ones.}
+\end{figure}
+
+\begin{multicols}{2}
+\textbf{Four facts.} Manufacturing batch (one row per order), shipment line (accumulating
+snapshot), inventory receipt (one row per lot) and inventory snapshot (one row per lot per day).
+
+\textbf{Nine dimensions.} Medicine (SCD Type 2), Date (13 date roles) and Location come from Phase
+1. New: Warehouse, Storage Zone (an outrigger), Plant, Carrier, Batch, and two junk dimensions for
+14 small flags. Every dimension has a $-1$ Unknown row, and \texttt{None} becomes an explicit N/A.
+
+\textbf{Measure types.} Quantities moved are additive. Stock balances add across lots and
+warehouses but never across dates. Percentages and days of cover are recomputed at every level.
+Every dollar figure is packs $\times$ the batch's own cost from file 02.
+
+\textbf{Two FEFO numbers.} The source flag says 96--98\,\% compliant; we measure 44--54\,\%. The
+flag also counts days with only one lot in stock, where FEFO cannot be broken; we only count the
+12--34\,\% of days with two or more lots. Both are published side by side (Figure~\ref{fig:fefo}).
+\end{multicols}
+
+% ================================================================ 6
+\Sec{Query optimisation and storage}{raw vs aggregate}
+
+Each of the four business questions is written twice, once on the raw facts and once on a
+pre-built aggregate. Both must return the same rows before either is timed.
+
+\begin{center}\small
+\begin{tabular}{lrrr@{\hspace{3em}}lrr}
+\toprule
+\textbf{Question} & \textbf{Raw} & \textbf{Agg} & \textbf{Faster} & \textbf{Layer} & \textbf{Rows} & \textbf{Size}\\
+\midrule
+Stock cover \& status & 981.7 ms & 11.9 ms & \textbf{82$\times$} & ODS (all text) & 113,744 & 104.0 MB\\
+Near-expiry value & 20.4 ms & 11.7 ms & 1.7$\times$ & \texttt{mart\_ier} & 413,852 & 60.8 MB\\
+FEFO compliance & 26.9 ms & 6.3 ms & 4.2$\times$ & Parquet & 36 files & 3.9 MB\\
+Supply pipeline & 11.8 ms & 7.6 ms & 1.6$\times$ & & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Only stock cover was worth pre-building: its raw version has to create the missing days before it
+can count them. The other three were already fast, and we report that rather than hide it. The ODS
+is bigger than the mart with a quarter of the rows, because every column is stored as text to keep
+leading zeros on GTIN, SSCC and GLN codes. Parquet is 7$\times$ smaller than Postgres, but at
+112,184 rows splitting it into 36 files made queries slower, not faster.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\linewidth]{figures/grafana_ier_query_perf.jpg}
+\caption{\ctitle{IER Query Performance.} Raw vs aggregate time per question, averaged over every run including the refreshes; 162 queries, 0\,\% errors.}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\linewidth]{figures/grafana_ier_storage.jpg}
+\caption{\ctitle{IER Storage.} After both refreshes: 448\,K rows in the mart, 122\,K in the ODS, 38 Parquet files.}
+\end{figure}
+
+% ================================================================ 7
+\Sec{Oversampling and the refresh rehearsal}{generating new months}
+
+Files 02 and 03 are resampled from real rows of the same month of the year, so every cost and
+quantity is real and only the ids and dates change. File 04 cannot be resampled that way, because
+each day's opening stock must equal the previous day's closing stock. So we simulate it day by day:
+open lots carry forward at their own recent usage rate, and each delivered shipment opens a new lot.
+The random seed is the period (\texttt{202601}), so a month always regenerates the same.
+
+We reset to empty, loaded the baseline, then ran \texttt{2026-01} and \texttt{2026-02} end to end.
+
+\begin{center}\small
+\begin{tabular}{lrrr}
+\toprule
+ & \textbf{Baseline} & \textbf{After 2026-01} & \textbf{After 2026-02}\\
+\midrule
+Manufacturing batches & 561 & 585 & 601\\
+Shipment lines & 999 & 1,041 & 1,071\\
+Lots received & 964 & 1,006 & 1,041\\
+Lot-days in the snapshot & 112,184 & 116,443 & 120,304\\
+Latest snapshot date & 31 Dec 2025 & 31 Jan 2026 & 28 Feb 2026\\
+Model tests passed & 25 / 25 & 25 / 25 & 25 / 25\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Every file of every refresh reconciles: new ODS rows equal rows loaded plus rows rejected. Phase 1
+did not move (567,985 sales and 30,996 demand rows before and after). We then repeated the whole
+rehearsal on a second laptop and got the same fact tables.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\linewidth]{figures/grafana_ier_batch.jpg}
+\caption{\ctitle{IER Batch Ingestion.} The baseline load and both generated refreshes; every batch succeeded, 122\,K rows in the ODS.}
+\end{figure}
+
+% ================================================================ 8
+\Sec{Dashboard gallery}{four Power BI pages, Grafana alongside}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\linewidth]{figures/ier_p1_stock_health.png}
+\caption{\ctitle{Stock Health.} 828,815 packs worth \$1.78M on hand at 28 Feb 2026; two stocked-out pairs and one below its lead time. The trend reads the dense table.}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\linewidth]{figures/ier_p2_expiry_risk.png}
+\caption{\ctitle{Near-Expiry Risk.} \$7,618 (1,509 packs in 3 lots) expires within 90 days; the action list shows which medicines to move first.}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\linewidth]{figures/ier_p3_fefo.png}
+\caption{\ctitle{FEFO Compliance.} The warehouse system's 96.42\,\% next to our 50.46\,\%, each with its own denominator; only 25.5\,\% of lot-days had a real choice.}\label{fig:fefo}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\linewidth]{figures/ier_p4_replenishment.png}
+\caption{\ctitle{Replenishment \& Supply.} 601 batches and 10.5M packs shipped, 94.1\,\% on time, 2.3 days average lead time.}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\linewidth]{figures/grafana_ier_inventory_ops.jpg}
+\caption{\ctitle{Grafana: IER Inventory Operations.} Stock, value and expiry cards for the pipeline team, read from the same mart as Power BI.}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\linewidth]{figures/grafana_ier_data_quality.jpg}
+\caption{\ctitle{Grafana: IER Data Quality.} Rules evaluated, rows rejected and warned, per rule and per source file.}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.49\linewidth]{figures/grafana_sdi_storage.jpg}\hfill
+\includegraphics[width=0.49\linewidth]{figures/grafana_sdi_query_perf.jpg}\\[4pt]
+\includegraphics[width=0.49\linewidth]{figures/grafana_sdi_data_quality.jpg}\hfill
+\includegraphics[width=0.49\linewidth]{figures/grafana_sdi_batch.jpg}
+\caption{\ctitle{Phase 1 dashboards, unchanged.} The four SDI dashboards still show only SDI data after the \texttt{mart = 'sdi'} fix.}
+\end{figure}
+
+\end{document}

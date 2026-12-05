@@ -179,8 +179,16 @@ however, made the *query* slower here (30.92 ms against 8.55 ms for the single t
 112,184 rows the per-file overhead of 36 files outweighs any pruning, and we published that
 result rather than hiding it.
 
-[SCREENSHOT: Grafana — IER Query Performance dashboard, raw vs aggregate bars]
-[SCREENSHOT: Grafana — IER Storage dashboard, bytes by layer]
+![Grafana — IER Query Performance: average base vs aggregate time per widget, IER queries logged, error rate 0 %, and the DuckDB-table vs Parquet-partition comparison](screenshots/grafana_ier_query_perf.jpg)
+
+*Figure: IER Query Performance dashboard. The timings come from a later `ier_query` run than the
+table above (54 logged queries, 0 % errors), so the absolute times are different, but the pattern
+is the same: the stock-cover widget is the only expensive raw query.*
+
+![Grafana — IER Storage: storage share by source domain, rows per layer, mart_ier size 60.8 MB, Parquet partitions 3.84 MB](screenshots/grafana_ier_storage.jpg)
+
+*Figure: IER Storage dashboard on the baseline census: 414 K rows in DuckDB and in `mart_ier`,
+114 K in the ODS, 36 Parquet files; `mart_ier` is 60.8 MB and the Parquet copy 3.84 MB.*
 
 ---
 
@@ -228,8 +236,58 @@ tests passed on every load, and the quarantine grew by exactly one row per file 
 (0 → 3 → 6) instead of doubling. Because the generator is seeded by period, the demo
 reproduces these numbers.
 
-[SCREENSHOT: Grafana — IER Batch Ingestion dashboard after both refreshes]
-![Power BI — IER report, page 1 (Stock Health), baseline snapshot 31 Dec 2025](screenshots/ier_p1_stock_health.png)
+![Grafana — IER Batch Ingestion: rows and load duration per source file, 100 % batch success, 114 K rows in the IER ODS, last IER pipeline runs](screenshots/grafana_ier_batch.jpg)
+
+*Figure: IER Batch Ingestion dashboard after the baseline load: 112 K / 999 / 561 rows from
+`04` / `03` / `02`, every batch successful. `04` takes 21.3 s of the load.*
+
+![Grafana — IER Data Quality: 0 rows rejected, 5.41 K rows warned, 48 rules evaluated, per-rule checked/failed counts](screenshots/grafana_ier_data_quality.jpg)
+
+*Figure: IER Data Quality dashboard on the baseline: no rows rejected, 5.41 K WARN hits, 48 rules
+evaluated. On the baseline data, only WARN rules fire.*
+
+---
+
+## 8 · The BI layer
+
+Power BI reads the eight `mart_ier` BI views through the read-only `bi_reader` login. The report
+has four pages, one for each business question, and every page shows the latest snapshot
+(31 Dec 2025 on the baseline). Grafana has five operational dashboards for the pipeline itself:
+the four in §6–7 and Inventory Operations below.
+
+![Power BI — page 1, Stock Health: on-hand packs, value at cost, stocked-out pairs, at-risk pairs, stockout days per day from the dense aggregate](screenshots/ier_p1_stock_health.png)
+
+*Page 1, Stock Health. 683,906 packs on hand, worth $1,408,726 at cost. One warehouse × medicine
+pair is stocked out and four have less cover than the replenishment lead time. The stockout trend
+reads the dense `agg_wh_med_day` (§2, point 3).*
+
+![Power BI — page 2, Near-Expiry Risk Matrix: value, packs and lots expiring within 90 days, daily trend and action list](screenshots/ier_p2_expiry_risk.png)
+
+*Page 2, Expiry Risk. $11,267 (4,085 packs in 9 lots) expires within 90 days. Almost all stock is
+in the > 90-day bucket. The action list is the 0–30 and 31–60 day rows.*
+
+![Power BI — page 3, FEFO Compliance: WMS-reported vs computed compliance by month and by warehouse](screenshots/ier_p3_fefo.png)
+
+*Page 3, FEFO Compliance. This page shows both numbers from §5: 96.43 % reported by the WMS,
+50.03 % computed, a 46.40-point gap. Only 25.3 % of lot-days had a real choice of lot.*
+
+![Power BI — page 4, Replenishment & Supply Pipeline: batches released, packs shipped, on-time %, lead time by plant and warehouse](screenshots/ier_p4_replenishment.png)
+
+*Page 4, Replenishment. 561 batches released and 9,716,741 packs shipped, 94.6 % on time with an
+average lead time of 2.4 days. The four plants range from 93.3 % to 97.3 % on time.*
+
+![Grafana — IER Inventory Operations: on-hand packs, value at cost, stocked-out pairs, value expiring, packs by expiry bucket, warehouse health, FEFO](screenshots/grafana_ier_inventory_ops.jpg)
+
+*Figure: Grafana IER Inventory Operations. The card values match Power BI (684 K packs, $1.41 M,
+1 stocked-out pair, $11.3 K expiring), so the two tools agree because they read the same mart.*
+
+**Phase 1 is unchanged.** The four SDI dashboards still show only Phase-1 data after the
+`mart = 'sdi'` filter fix in §3:
+
+| | |
+|---|---|
+| ![SDI Storage](screenshots/grafana_sdi_storage.jpg) | ![SDI Query Performance](screenshots/grafana_sdi_query_perf.jpg) |
+| ![SDI Data Quality](screenshots/grafana_sdi_data_quality.jpg) | ![SDI Batch Ingestion](screenshots/grafana_sdi_batch.jpg) |
 
 ---
 
