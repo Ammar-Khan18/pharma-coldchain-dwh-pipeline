@@ -1,0 +1,139 @@
+{
+  "uid": "eet-streaming",
+  "title": "EET — Streaming Ingestion",
+  "tags": ["eet", "phase3", "streaming"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "editable": true,
+  "time": { "from": "now-15m", "to": "now" },
+  "templating": { "list": [] },
+  "annotations": { "list": [] },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Throughput — events/sec (last 15 min)",
+      "description": "Per-micro-batch throughput_eps from meta.stream_log where mart='eet'.",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "format": "time_series",
+          "rawSql": "SELECT window_end AS time, throughput_eps AS \"events/sec\" FROM meta.stream_log WHERE mart='eet' AND $__timeFilter(window_end) ORDER BY window_end",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "none", "custom": { "lineInterpolation": "smooth", "fillOpacity": 25 } }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "End-to-end latency — avg and p95 (seconds)",
+      "description": "avg_latency_sec and p95_latency_sec: db_insert_ts - source_ts per micro-batch.",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "format": "time_series",
+          "rawSql": "SELECT window_end AS time, avg_latency_sec AS \"avg (s)\", p95_latency_sec AS \"p95 (s)\" FROM meta.stream_log WHERE mart='eet' AND $__timeFilter(window_end) ORDER BY window_end",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 30 },
+              { "color": "red", "value": 120 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Dropped records (cumulative, mart='eet')",
+      "description": "sum(events_dropped) across every EET micro-batch.",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 8 },
+      "targets": [
+        { "format": "table", "rawSql": "SELECT COALESCE(SUM(events_dropped),0) AS dropped FROM meta.stream_log WHERE mart='eet'", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "none" } },
+      "options": { "reduceOptions": { "values": false, "calcs": ["lastNotNull"], "fields": "" } }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Rows inserted (cumulative)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 8 },
+      "targets": [
+        { "format": "table", "rawSql": "SELECT COALESCE(SUM(events_inserted),0) AS inserted FROM meta.stream_log WHERE mart='eet'", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "none" } },
+      "options": { "reduceOptions": { "values": false, "calcs": ["lastNotNull"], "fields": "" } }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Last micro-batch (minutes ago)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 8 },
+      "targets": [
+        { "format": "table", "rawSql": "SELECT EXTRACT(EPOCH FROM (now() - MAX(window_end)))/60 AS mins FROM meta.stream_log WHERE mart='eet'", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "m", "decimals": 2 } },
+      "options": { "reduceOptions": { "values": false, "calcs": ["lastNotNull"], "fields": "" } }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Rows / micro-batch (latest 20)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 8 },
+      "targets": [
+        { "format": "table", "rawSql": "SELECT AVG(rows_per_batch)::INT AS avg_rows FROM (SELECT rows_per_batch FROM meta.stream_log WHERE mart='eet' ORDER BY window_end DESC LIMIT 20) t", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "none" } },
+      "options": { "reduceOptions": { "values": false, "calcs": ["lastNotNull"], "fields": "" } }
+    },
+    {
+      "id": 7,
+      "type": "barchart",
+      "title": "Dropped records by reason",
+      "description": "From dropped_reason_json across the time window.",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
+      "targets": [
+        {
+          "format": "table",
+          "rawSql": "SELECT key AS reason, SUM((value)::INT) AS cnt FROM meta.stream_log, jsonb_each_text(dropped_reason_json) WHERE mart='eet' AND $__timeFilter(window_end) AND dropped_reason_json IS NOT NULL GROUP BY key ORDER BY cnt DESC",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Recent micro-batches",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
+      "targets": [
+        {
+          "format": "table",
+          "rawSql": "SELECT window_end, source_file, events_received, events_inserted, events_dropped, throughput_eps, avg_latency_sec FROM meta.stream_log WHERE mart='eet' ORDER BY window_end DESC LIMIT 20",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

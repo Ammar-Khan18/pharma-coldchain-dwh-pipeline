@@ -1,0 +1,100 @@
+{
+  "uid": "eet-cold-chain",
+  "title": "EET — Cold-Chain Excursions",
+  "tags": ["eet", "phase3", "business"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "editable": true,
+  "time": { "from": "now-30d", "to": "now" },
+  "templating": { "list": [] },
+  "annotations": { "list": [] },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Excursion episodes (current mart)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "targets": [
+        { "format": "table", "rawSql": "SELECT count(*) FROM mart_eet.\"FactExcursion\"", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "none" } }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Total minutes out of range",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "targets": [
+        { "format": "table", "rawSql": "SELECT ROUND(SUM(\"MinutesOutOfRange\")::NUMERIC,1) FROM mart_eet.\"FactThermalExposureHourly\"", "refId": "A" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Sensor rows ingested (fact)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "targets": [
+        { "format": "table", "rawSql": "SELECT count(*) FROM mart_eet.\"FactSensorReading\"", "refId": "A" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "OTIF % (computed)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "targets": [
+        { "format": "table", "rawSql": "SELECT ROUND(SUM(CASE WHEN \"OTIF_Overall_Computed\"='Y' THEN 1 ELSE 0 END)*100.0/COUNT(*),2) FROM mart_eet.v_eet_shipment_otif", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percent" } }
+    },
+    {
+      "id": 5,
+      "type": "barchart",
+      "title": "Excursion minutes per warehouse zone",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 10, "w": 12, "x": 0, "y": 4 },
+      "targets": [
+        {
+          "format": "table",
+          "rawSql": "SELECT z.\"ZoneNaturalKey\" zone, SUM(a.minutes_out_of_range) minutes FROM mart_eet.agg_excursion_heatmap_zone a JOIN mart_eet.\"DimZone\" z ON z.\"ZoneKey\"=a.\"ZoneKey\" GROUP BY z.\"ZoneNaturalKey\" ORDER BY minutes DESC LIMIT 20",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "barchart",
+      "title": "OTIF % by carrier (computed)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 10, "w": 12, "x": 12, "y": 4 },
+      "targets": [
+        {
+          "format": "table",
+          "rawSql": "SELECT \"CarrierName\" carrier, AVG(otif_pct) otif FROM mart_eet.agg_carrier_otif_month GROUP BY \"CarrierName\" ORDER BY otif DESC",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percent" } }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Lot cold-chain status (worst first)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 14 },
+      "targets": [
+        {
+          "format": "table",
+          "rawSql": "SELECT \"WarehouseLotID\" lot, status, excursion_count episodes, total_minutes_out minutes_out, avg_mkt_c mkt_c FROM mart_eet.agg_lot_cold_chain_status ORDER BY total_minutes_out DESC NULLS LAST LIMIT 50",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

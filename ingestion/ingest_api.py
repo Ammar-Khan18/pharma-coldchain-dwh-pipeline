@@ -70,10 +70,13 @@ SOURCE_MAP = {
            "mart": "ier"},
     "04": {"table": "ods.warehouse",             "pattern": "04_warehouse_data",
            "mart": "ier"},
+    "07": {"table": "ods.iot_readings",          "pattern": "07_iot_streaming_data",
+           "mart": "eet"},
 }
-MARTS = ("sdi", "ier")
+MARTS = ("sdi", "ier", "eet")
 
-META_COLUMNS = ("etl_batch_id", "source_file", "loaded_at")
+META_COLUMNS = ("etl_batch_id", "source_file", "loaded_at",
+                "source_ts", "db_insert_ts", "ingest_path")  # EET adds the last three
 
 
 # ---------------------------------------------------------------------------
@@ -246,12 +249,26 @@ def ingest_file(
                 # Stamp the audit columns on the rows we just appended. Loads are
                 # serialized and append-only, so the only rows with a NULL
                 # etl_batch_id are the ones from this COPY, inside this txn.
-                cur.execute(
-                    f"UPDATE {target_table} "
-                    f"SET etl_batch_id = %s, source_file = %s "
-                    f"WHERE etl_batch_id IS NULL",
-                    (etl_batch_id, source_file),
-                )
+                # EET's ods.iot_readings also carries source_ts / ingest_path.
+                # For the baseline batch path source_ts = EventTimestampUTC (so
+                # end-to-end latency on historical rows is their original
+                # business-event latency), ingest_path = 'batch'.
+                if target_table == "ods.iot_readings":
+                    cur.execute(
+                        f"UPDATE {target_table} "
+                        f"SET etl_batch_id = %s, source_file = %s, "
+                        f"    ingest_path = 'batch', "
+                        f"    source_ts   = CAST(\"EventTimestampUTC\" AS TIMESTAMPTZ) "
+                        f"WHERE etl_batch_id IS NULL",
+                        (etl_batch_id, source_file),
+                    )
+                else:
+                    cur.execute(
+                        f"UPDATE {target_table} "
+                        f"SET etl_batch_id = %s, source_file = %s "
+                        f"WHERE etl_batch_id IS NULL",
+                        (etl_batch_id, source_file),
+                    )
         duration_sec = round(time.time() - t0, 3)
         finished_at = datetime.now(timezone.utc)
 

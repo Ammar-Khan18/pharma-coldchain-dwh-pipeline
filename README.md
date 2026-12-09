@@ -28,9 +28,23 @@ file, published to PostgreSQL `mart_ier`, and has its own ingest / transform /
 query / storage DAGs, 25 data tests, four pre-aggregates and five Grafana
 dashboards.
 
-Phase 1 (Sales & Demand Intelligence) and Phase 2 (Inventory, Expiry &
-Replenishment) are both implemented and tested end-to-end; cold-chain / IoT
-streaming (Phase 3) follows.
+Phase 1 (Sales & Demand Intelligence), Phase 2 (Inventory, Expiry &
+Replenishment) and Phase 3 (End-to-End Traceability — cold-chain
+streaming) are all implemented and tested end-to-end.
+
+**Phase 3 (EET) — streaming IoT + traceability** adds a third mart on the
+same foundations: four facts (`FactSensorReading` transaction,
+`FactThermalExposureHourly` periodic snapshot with MKT, `FactExcursion`
+event, `FactLotMonitoring` factless coverage) over
+`07_iot_streaming_data` plus three new conformed dims (`DimTime`,
+`DimZone`, `DimDevice`, `DimVehicle`). The IER `FactShipmentLine` is
+**extended via a view** (`mart_eet.v_eet_shipment_otif`), not duplicated.
+A simulator paces micro-batch CSVs into `data/stream_landing/`; a 90 s
+Airflow DAG (`eet_stream_ingest`) drains the folder, validates every row
+in Python, COPYs to `ods.iot_readings` and logs one row (including a
+heartbeat when idle) to `meta.stream_log` with throughput, latency and
+dropped-count. Published to Postgres `mart_eet` for Power BI and a new
+Grafana **streaming** dashboard with 5 s refresh.
 
 ## Group members
 
@@ -282,6 +296,53 @@ It only ever touches Phase-2 objects — the three IER ODS tables, DuckDB schema
 whose `mart` is `'ier'` or whose `etl_batch_id` starts with `ie`. It does **not**
 undo the insert-only extensions to the conformed `sdi."DimDate"` /
 `sdi."DimLocation"`, and it says so when it runs.
+
+### Phase 3 (EET): one-time setup, then the same three commands
+
+```bash
+# 1. the Phase-3 migrations (additive and idempotent)
+for f in 12_ods_iot 13_mart_eet_access; do
+  PGPASSWORD=ida_pass psql -h localhost -U ida_user -d ida_staging \
+    -f ~/pipeline/sql/postgres/$f.sql
+done
+```
+
+```bash
+# baseline load: 07 batch path (293,425 rows) + first transform
+python ~/pipeline/ingestion/seed_landing.py phase3
+airflow dags trigger eet_ingest_iot          # -> eet_transform -> publish
+airflow dags unpause eet_stream_ingest       # idling 90 s DAG for the demo
+```
+
+**Run a Phase-3 refresh (simulate a new month of stream data):**
+
+```bash
+airflow dags trigger eet_refresh \
+  --conf '{"period":"2026-03","bad_rows":5,"excursions":6,"stream_seconds":90}'
+# period         = month to simulate (YYYY-MM) — refresh 1 = 2026-03, refresh 2 = 2026-04
+# bad_rows       = malformed rows injected per period (validator must reject them)
+# excursions     = temperature excursions injected per period (dashboards must move)
+# stream_seconds = how long the simulator paces micro-batch files for
+```
+
+**Wind Phase 3 back to baseline:**
+
+```bash
+bash ~/pipeline/scripts/eet_reset_to_baseline.sh                   # dry run
+bash ~/pipeline/scripts/eet_reset_to_baseline.sh --confirm         # do it
+bash ~/pipeline/scripts/eet_reset_to_baseline.sh --confirm --reseed-07  # and reseed 07
+```
+
+It only touches Phase-3 objects: `ods.iot_readings` rows with
+`ingest_path='stream'` (the 293,425 batch baseline rows stay), DuckDB
+schema `eet`, Postgres schema `mart_eet`, the EET Parquet partitions,
+the stream landing/archive folders, and the `meta` rows tagged
+`mart='eet'` or `phase='P3_EET'`. SDI and IER are never touched.
+
+Design and rationale: [docs/eet_design.md](docs/eet_design.md) and
+**`Milestone-4-Deliverables/Milestone.4.EET.DWH.Excel.xlsx`**. Build log:
+[docs/milestone4_progress.md](docs/milestone4_progress.md). Power BI:
+[docs/eet_powerbi_build_guide.md](docs/eet_powerbi_build_guide.md).
 
 Design and rationale: [docs/ier_design.md](docs/ier_design.md) and
 **`Milestone-3-Deliverables/Milestone.3.IER.DWH.Excel.xlsx`** (both generated

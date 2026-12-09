@@ -45,9 +45,13 @@ PHASE2_FILES = [
     "04_warehouse_data.csv",
 ]
 
+# Phase 3 (EET) baseline source: the 293k-row IoT history.
+PHASE3_FILES = ["07_iot_streaming_data.csv"]
+
 FILE_SETS = {"phase1": PHASE1_FILES, "phase2": PHASE2_FILES,
-             "sdi": PHASE1_FILES, "ier": PHASE2_FILES,
-             "all": PHASE1_FILES + PHASE2_FILES}
+             "phase3": PHASE3_FILES,
+             "sdi": PHASE1_FILES, "ier": PHASE2_FILES, "eet": PHASE3_FILES,
+             "all": PHASE1_FILES + PHASE2_FILES + PHASE3_FILES}
 
 
 def seed(which: str = "phase1") -> list[Path]:

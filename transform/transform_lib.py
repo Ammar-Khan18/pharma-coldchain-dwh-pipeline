@@ -41,8 +41,10 @@ from psycopg2.extras import execute_values
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SQL_MART = REPO_ROOT / "sql" / "mart"     # Phase 1 (SDI) transform SQL
 SQL_IER = REPO_ROOT / "sql" / "ier"       # Phase 2 (IER) transform SQL
+SQL_EET = REPO_ROOT / "sql" / "eet"       # Phase 3 (EET) transform SQL
 SQL_PG = REPO_ROOT / "sql" / "postgres"
 IER_THRESHOLDS = REPO_ROOT / "config" / "ier_thresholds.yaml"
+EET_THRESHOLDS = REPO_ROOT / "config" / "eet_thresholds.yaml"
 
 PG_DSN = os.environ.get(
     "IDA_PG_DSN",
@@ -239,3 +241,85 @@ def load_ier_thresholds(con, path=None) -> dict:
     out = dict(flat_num)
     out.update(flat_txt)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 (EET) helpers
+# ---------------------------------------------------------------------------
+def setup_eet_ods_views(con, batch_ids: list[str] | None = None) -> None:
+    """Create stg.ods_* views over Postgres ODS tables the EET SQL reads
+    through DuckDB's postgres ATTACH. Scoped to specific batch_ids when
+    given, otherwise the full tables.
+
+    Also creates stg.ods_rejected as a view on ods.rejected_rows and the
+    per-run filter stg.eet_cur_batches.
+    """
+    con.execute("CREATE SCHEMA IF NOT EXISTS stg")
+    con.execute("DROP VIEW IF EXISTS stg.ods_iot")
+    con.execute("DROP VIEW IF EXISTS stg.ods_delivery")
+    con.execute("DROP VIEW IF EXISTS stg.ods_warehouse")
+    con.execute("DROP VIEW IF EXISTS stg.ods_master")
+    con.execute("DROP VIEW IF EXISTS stg.ods_rejected")
+
+    con.execute("CREATE VIEW stg.ods_iot      AS SELECT * FROM pg.ods.iot_readings")
+    con.execute("CREATE VIEW stg.ods_delivery AS SELECT * FROM pg.ods.manufacturer_delivery")
+    con.execute("CREATE VIEW stg.ods_warehouse AS SELECT * FROM pg.ods.warehouse")
+    con.execute("CREATE VIEW stg.ods_master   AS SELECT * FROM pg.ods.master_data")
+    con.execute("CREATE VIEW stg.ods_rejected AS SELECT * FROM pg.ods.rejected_rows")
+
+    # The per-run batch filter: all current batches in ods.iot_readings that
+    # share this transform's etl_batch_id prefix, OR a single explicit list.
+    con.execute("CREATE OR REPLACE TABLE stg.eet_cur_batches (etl_batch_id VARCHAR)")
+    if batch_ids:
+        con.executemany("INSERT INTO stg.eet_cur_batches VALUES (?)",
+                        [(b,) for b in batch_ids])
+    else:
+        # Default: every batch in ods.iot_readings not yet in the fact.
+        con.execute("""
+            INSERT INTO stg.eet_cur_batches
+            SELECT DISTINCT etl_batch_id
+            FROM stg.ods_iot
+            WHERE etl_batch_id IS NOT NULL
+        """)
+
+
+def load_eet_thresholds(con, path=None) -> dict:
+    """config/eet_thresholds.yaml -> stg._eet_thresholds (flat key/num/txt)."""
+    import yaml
+    cfg = yaml.safe_load((Path(path) if path else EET_THRESHOLDS).read_text(encoding="utf-8"))
+
+    # Specific columns the SQL files expect by name:
+    #   delta_h_over_r_kelvin, minor_max_min, major_max_min, min_readings,
+    #   min_readings_per_lot_day, on_time_grace_days, in_full_pct,
+    #   latency_warn_sec, latency_crit_sec
+    con.execute("CREATE SCHEMA IF NOT EXISTS stg")
+    con.execute("""
+        CREATE OR REPLACE TABLE stg._eet_thresholds (
+            delta_h_over_r_kelvin    DOUBLE,
+            minor_max_min            DOUBLE,
+            major_max_min            DOUBLE,
+            min_readings             INTEGER,
+            min_readings_per_lot_day INTEGER,
+            on_time_grace_days       INTEGER,
+            in_full_pct              DOUBLE,
+            latency_warn_sec         DOUBLE,
+            latency_crit_sec         DOUBLE
+        )
+    """)
+    con.execute(
+        "INSERT INTO stg._eet_thresholds VALUES (?,?,?,?,?,?,?,?,?)",
+        [
+            float(cfg["mkt"]["delta_h_over_r_kelvin"]),
+            float(cfg["excursion"]["minor_max_min"]),
+            float(cfg["excursion"]["major_max_min"]),
+            int  (cfg["excursion"]["min_readings"]),
+            int  (cfg["monitoring"]["min_readings_per_lot_day"]),
+            int  (cfg["otif"]["on_time_grace_days"]),
+            float(cfg["otif"]["in_full_pct"]),
+            float(cfg["stream"]["latency_warn_sec"]),
+            float(cfg["stream"]["latency_crit_sec"]),
+        ],
+    )
+    row = con.execute("SELECT * FROM stg._eet_thresholds").fetchone()
+    cols = [d[0] for d in con.description]
+    return dict(zip(cols, row))
