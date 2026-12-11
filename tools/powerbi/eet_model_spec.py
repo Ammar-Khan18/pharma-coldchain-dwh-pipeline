@@ -26,7 +26,7 @@ COLUMNS = {
     Z: [("DateKey", I), ("HourOfDay", I), ("ZoneKey", I), ("ZoneNaturalKey", S), ("WarehouseID", S),
         ("ZoneType", S), ("readings", D), ("readings_out_of_range", D), ("minutes_out_of_range", D),
         ("degree_minutes", D), ("peak_deviation_c", D), ("avg_temp_c", D), ("FullDate", T),
-        ("warehouse_name", S), ("hour_label", S), ("zone_label", S)],
+        ("warehouse_name", S), ("hour_label", S), ("zone_label", S), ("month_start", T)],
     V: [("DateKey", I), ("HourOfDay", I), ("VehicleKey", I), ("ShipmentID", S), ("CarrierID", S),
         ("TransportMode", S), ("readings", D), ("readings_out_of_range", D), ("minutes_out_of_range", D),
         ("degree_minutes", D), ("peak_deviation_c", D), ("avg_temp_c", D), ("FullDate", T),
@@ -135,7 +135,7 @@ HOVER = [
 MEASURES += [(t, n, e, None, "Hover text") for t, n, e in HOVER]
 
 COLUMN_FORMATS = {
-    Z: {"minutes_out_of_range": "#,0", "readings": "#,0", "avg_temp_c": "0.00"},
+    Z: {"minutes_out_of_range": "#,0", "readings": "#,0", "avg_temp_c": "0.00", "month_start": "mmm yyyy"},
     E: {"duration_minutes": "#,0", "peak_deviation_c": "0.00", "degree_minutes": "#,0"},
     C: {"freight_cost_usd": USD2, "shipped_packs": "#,0"},
     LT: {"avg_mkt_c": "0.00", "total_minutes_out": "#,0", "critical_episodes": "0"},

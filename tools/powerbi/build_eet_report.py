@@ -308,10 +308,12 @@ def body_visuals(pid):
                   "Bar chart: minutes out of range per warehouse, worst first.",
                   category=(Z, "warehouse_name"), ys=[(Z, "Zone Minutes Out", "Minutes out")],
                   sort=(Z, "Zone Minutes Out", True, "Descending")),
-            chart("lineChart", "line_zone_day", (960, 476, 304, 228, 1, 22),
-                  "Minutes out of range per day",
-                  "Line chart: minutes out of range across all storage zones, per day.",
-                  category=(Z, "FullDate"), ys=[(Z, "Zone Minutes Out", "Minutes out")]),
+            chart("lineChart", "line_zone_month", (960, 476, 304, 228, 1, 22),
+                  "Monthly minutes out: cold-chain vs ambient",
+                  "Line chart: minutes out of range per month, one line for cold-chain zones and one for "
+                  "ambient zones.",
+                  category=(Z, "month_start"), series=(Z, "ZoneType"),
+                  ys=[(Z, "Zone Minutes Out", "Minutes out")]),
         ]
     if pid == "page2":
         return [

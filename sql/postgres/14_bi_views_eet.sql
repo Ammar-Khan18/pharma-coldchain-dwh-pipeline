@@ -24,7 +24,8 @@ SELECT
     lpad(a."HourOfDay"::text, 2, '0') || ':00'    AS hour_label,
     -- ZoneNaturalKey is WarehouseID-StorageZoneID and StorageZoneID already
     -- starts with the warehouse (WH006-WH006-COLD-02): show WH006-COLD-02.
-    regexp_replace(a."ZoneNaturalKey", '^([^-]+)-\1-', '\1-') AS zone_label
+    regexp_replace(a."ZoneNaturalKey", '^([^-]+)-\1-', '\1-') AS zone_label,
+    date_trunc('month', d."FullDate")::date AS month_start
 FROM mart_eet.agg_excursion_heatmap_zone a
 JOIN mart_eet."DimDate" d ON d."DateKey" = a."DateKey"
 LEFT JOIN mart_eet."DimWarehouse" w ON w."WarehouseID" = a."WarehouseID";
