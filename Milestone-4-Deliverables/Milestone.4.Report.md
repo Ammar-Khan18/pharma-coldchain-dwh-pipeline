@@ -1,186 +1,154 @@
-# Milestone 4 — End-to-End Traceability (EET) data mart
+# Milestone 4 — End-to-End Traceability (EET) Data Mart
 
-Pharmaceutical cold-chain IoT streaming + traceability — the third data
-mart on the same SDI / IER foundations. Deadline **14 Dec 2026**; this
-report is the companion to `Milestone-4-Deliverables/` (DWH workbook, BI
-workbook, Power BI build guide, video script).
+**Pharma cold chain: IoT streaming, excursions, carrier OTIF and batch traceability.**
 
-Full build log: `docs/milestone4_progress.md`. Discovery that drove the
-design: `docs/milestone4_discovery.md`.
+Zainab Irfan Ansari (29091) · Sumaiya Batool (29295) · Ammar Khan (29296)
 
-## 1. Data-engineering dashboards — what the numbers say
+EET is the third mart on the shared SDI / IER foundation. It adds a streaming path
+(IoT micro-batches into Postgres), a DuckDB transform into four facts and four
+aggregates, an excursion alert task, Grafana DE dashboards and a 4-page Power BI report
+(`bi/powerbi/eet_cold_chain.pbix`). All numbers below come from the pipeline itself
+(`meta.*` tables), not from estimates.
 
-Five DE dashboards tell five stories; four are shared with SDI/IER (and
-already covered in M2/M3), one is new for this milestone — **streaming
-ingestion** — and is graded separately.
+## 1. Data-engineering dashboards — analysis
 
-### 1.1 Streaming ingestion (new, graded)
+**1.1 Streaming ingestion (Grafana `eet_streaming`).** Refreshes every 5 s. It shows
+throughput (events/s), end-to-end latency (`db_insert_ts − source_ts`, avg and p95),
+cumulative inserted and dropped rows, minutes since the last micro-batch, dropped rows
+by reason, and the raw `meta.stream_log` run log. On idle runs `eet_stream_ingest`
+writes a zero heartbeat row, so the line never breaks and "no data" cannot be mistaken
+for a dead pipe. The dry-run refresh (period 2026-02, IER skipped) gave:
 
-`bi/grafana/dashboards/eet_streaming.json` refreshes every 5 s over a
-"last 15 minutes" default window. Panels in reading order:
+| Metric | Dry run 2026-02 | Demo refresh 1 | Demo refresh 2 |
+|---|---|---|---|
+| Rows generated (bad rows injected) | 186 (4) | *rehearsal* | *rehearsal* |
+| Inserted to `ods.iot_readings` / dropped at the gate | 184 / 2 (`missing_DeviceID`) | *rehearsal* | *rehearsal* |
+| Held back by the R1–R12 transform validator | 5 | *rehearsal* | *rehearsal* |
+| Mean latency (s) | 12.5 | *rehearsal* | *rehearsal* |
+| New excursion alerts raised | 1 Critical (WH006-AMB-01, 805 min, batch B25-PLT02-000168) | *rehearsal* | *rehearsal* |
 
-| Panel | Powered by | What it tells you |
-|---|---|---|
-| Throughput — events/sec | `meta.stream_log.throughput_eps` where `mart='eet'` | is anything moving right now? |
-| End-to-end latency — avg + p95 | `avg_latency_sec`, `p95_latency_sec` | `db_insert_ts − source_ts`; green <30 s, amber <120 s, red above |
-| Dropped — cumulative | `sum(events_dropped)` | how many rows the validator rejected (R1–R12 lite checks) |
-| Rows inserted — cumulative | `sum(events_inserted)` | the audit answer |
-| Last micro-batch (min ago) | `max(window_end)` | freshness, independent of throughput |
-| Rows / batch | `rows_per_batch` | throughput sanity |
-| Dropped by reason | `jsonb_each_text(dropped_reason_json)` | which rule fired (bad_TemperatureC, bad_EventTimestampUTC, missing_DeviceID) |
-| Recent micro-batches table | `meta.stream_log` ordered desc | the raw run log |
+**Reading:** the gate is doing its job. Invalid rows are counted by reason rather than
+silently lost, latency stays well below the 30 s green band, and a real Critical
+episode reached the alert table within one transform run.
 
-Baseline (before rehearsal): 0 rows in `meta.stream_log` with `mart='eet'`.
-Each refresh in the demo should produce **≈ 30–40 micro-batch rows**
-(one every 90 s over ~90 s of simulator pacing, plus idle heartbeats).
+<div class="shot">Screenshot: Grafana eet_streaming during a demo refresh (capture at rehearsal)</div>
 
-Expected rehearsal numbers (from the simulator plan):
+**1.2 Batch ingestion.** The 07 IoT baseline is a one-off batch load of **293,425**
+readings (`ingest_path='batch'`). Each refresh re-runs IER generate (orders, shipments,
+inventory) and then the stream simulator. The new `skip_ier` branch lets us dry-run the
+stream alone without touching IER counts.
 
-| Metric | Refresh 2026-03 | Refresh 2026-04 |
-|---|---|---|
-| Events received | ~8,000 | ~8,000 |
-| Events inserted | ~7,995 | ~7,995 |
-| Events dropped | ~5 (injected bad rows) | ~5 |
-| Throughput (events/sec, mean) | ~90 | ~90 |
-| Avg latency (s) | <5 | <5 |
-| P95 latency (s) | <15 | <15 |
-| Excursion episodes added | ~6 | ~6 |
+**1.3 Data quality.** EET reuses the SDI / IER rejected-row ledger and rules R1–R12.
+The baseline load rejects 0 real rows. Every refresh injects bad rows on purpose, so the
+validator is visibly working. One real defect surfaced: IER's deliberately malformed
+snapshot dates (`2026-13-45`) crashed the sensor-reading join (see P1).
+Tests T01–T05 pass after every transform, and the SDI / IER regression task confirms
+**527,778** sales rows and **124,498** inventory snapshots are unchanged.
 
-[SCREENSHOT: Milestone-4-Deliverables/screenshots/eet_streaming_during_refresh.png]
+**1.4 Query performance (base facts vs aggregates, `meta.query_log`, mart `eet`).**
 
-### 1.2 Batch ingestion
+| Widget | Base (ms) | Agg (ms) | Speed-up | Rows | Match |
+|---|---|---|---|---|---|
+| e1 excursion minutes / zone-month | 63.4 | 25.1 | 2.5× | 864 | ✔ |
+| e2 carrier OTIF / month | 17.1 | 5.3 | 3.2× | 194 | ✔ |
+| e3 lot cold-chain status | 17.0 | 5.2 | 3.3× | 100 | ✔ |
+| e4 vehicle excursion / day | 15.4 | 14.4 | 1.1× | 200 | ✔ |
+| e5 batch traceability (new) | 11.2 | 3.4 | 3.3× | 116 | ✔ |
 
-Covers the 07 baseline (one-off, 293,425 rows) and the IER sources that
-EET re-triggers each refresh (02/03/04, per IER). Expected baseline load:
-≈ 60–90 s; expected per-refresh add ≈ 8–20 s (IER generate) + ≈ 90 s
-(stream simulate pace).
+**Reading:** the aggregates pay off most where the base query scans the 290 k-row
+reading or hourly facts. e4 gains little because the vehicle heatmap is already
+sparse (51,821 rows). Every widget returns identical results from both paths.
 
-### 1.3 Data quality
-
-R1–R12 for EET are logged into `ods.rejected_rows` (same ledger as SDI/
-IER). On the baseline load of real 07 data, 0 rejects are expected; on
-each refresh, 5 rejects expected (the simulator injects them so the
-validator is visibly doing something).
-
-### 1.4 Query performance (base vs agg)
-
-Four EET widgets benchmarked by `eet_query` and logged to `meta.query_log`
-with `mart='eet'`:
-
-| Widget | base (ms) | agg (ms) | speed-up | match? |
-|---|---|---|---|---|
-| e1 excursion minutes / zone-month | [FROM_REHEARSAL] | [FROM_REHEARSAL] | [x] | PASS |
-| e2 carrier OTIF / month | [FROM_REHEARSAL] | [FROM_REHEARSAL] | [x] | PASS |
-| e3 lot cold-chain status | [FROM_REHEARSAL] | [FROM_REHEARSAL] | [x] | PASS |
-| e4 vehicle excursion / day | [FROM_REHEARSAL] | [FROM_REHEARSAL] | [x] | PASS |
-
-The P31 float tolerance (0.011) is reused so an MKT rounding boundary
-cannot fail the demo.
-
-### 1.5 Storage
-
-`meta.storage_snapshot` with `mart='eet'` gets one row per table on each
-run of `eet_storage_metrics`. Expected baseline numbers (after 07 batch
-load + one transform):
+**1.5 Storage (`meta.storage_snapshot`, latest census).**
 
 | Layer | Object | Rows | MB |
 |---|---|---|---|
-| ods | ods.iot_readings | 293,425 | ~ 90 |
-| duckdb | eet.FactSensorReading | 293,425 | – |
-| mart | mart_eet.FactSensorReading | 293,425 | ~ 55 |
-| mart | mart_eet.FactThermalExposureHourly | ~ 290,000 | ~ 35 |
-| mart | mart_eet.FactExcursion | 777 | ~ 0.1 |
-| mart | mart_eet.FactLotMonitoring | ~ 60,000 | ~ 5 |
-| parquet | eet/fact_sensor_reading | 293,425 | ~ 15 |
+| ods | iot_readings (batch 293,425 + stream 184) | 293,609 | 233.8 |
+| mart | FactSensorReading | 293,604 | 56.1 |
+| mart | FactThermalExposureHourly | 262,370 | 42.2 |
+| mart | agg_excursion_heatmap_zone / _vehicle | 210,549 / 51,821 | 21.3 / 4.8 |
+| mart | FactLotMonitoring / FactExcursion | 10,818 / 787 | 1.0 / 0.15 |
+| parquet | fact_sensor_reading (37 monthly files) | – | 5.9 |
 
-## 2. Implementation problems and solutions
+**Reading:** ODS is about 4× larger than the mart copy because it keeps raw text plus
+audit columns. Parquet compresses the same facts to about 6 MB. The aggregates are about
+a fifth of the mart size (≈ 26 of 127 MB), which is a fair price for the 2.5–3.3× speed-ups above.
+
+## 2. Business dashboards (Power BI) — sketch to build
+
+We sketched first (same method as M3), then built the pages over read-only
+`mart_eet.v_eet_*` views. Every page follows the same grammar: a sidebar with navigation
+and filters, 4 KPI cards, one wide "where/when" visual, and two drill charts.
+
+![Hand-drawn sketch of the four EET pages](screenshots/eet_dashboard_sketch.png)
+
+<div style="display:flex; gap:6pt; flex-wrap:wrap">
+<div style="width:49%"><div class="shot" style="padding:40pt 6pt">Page 1 — Storage Zones (re-capture after the monthly cold-chain vs ambient chart change)</div></div>
+<div style="width:49%"><img src="screenshots/eet_p2_in_transit.png"></div>
+<div style="width:49%"><img src="screenshots/eet_p3_carriers.png"></div>
+<div style="width:49%"><img src="screenshots/eet_p4_traceability.png"></div>
+</div>
+
+- **Storage Zones:** zone × hour-of-day heatmap of minutes out of range, monthly
+  cold-chain vs ambient trend (29,100 vs 18,060 min), and minutes per warehouse.
+  24 zones breached.
+- **In Transit:** carrier × hour heatmap, shipments monitored vs breached per month,
+  and breach rate by mode. The 07 baseline has **0** in-transit breaches across 888
+  shipments; all 5 breaches come from the streamed test period.
+- **Carriers:** computed OTIF **88.5 %** (matches `v_eet_kpi_latest`), on-time 94.2 %,
+  and $0.285 freight per pack; MedExpress Air Cargo is the costliest at about $0.53 per pack.
+- **Traceability:** pick a batch and see its release → dispatch → delivery → put-away
+  → excursion timeline. 126 lots: 42 quarantine candidates, 41 at risk.
+  B23-PLT01-000064 has 24 excursions.
+
+## 3. EET DWH / BI implementation — problems and solutions
 
 | # | Problem | Cause | Solution |
 |---|---|---|---|
-| E1 | openpyxl refused to clear MergedCell values in the DWH-workbook builder. | Merged ranges can only be written to the anchor cell. | `clear_sheet_body` / `put` skip merged cells or route to the anchor. |
-| E2 | `MergedCellRange.__contains__` crashed on a `(row, col)` tuple. | Expects a coord string. | Replaced with explicit bounds check (`mr.min_row ≤ r ≤ mr.max_row` etc.). |
-| E3 | First `eet_generate` draft referenced `meta.generation_log` columns that don't exist (`finished_at`, `seed`, `files_written`). | Mis-remembered schema; the IER column names differ. | Inspected `\d meta.generation_log`, rewrote the INSERT using real columns (`source_file`, `rows_generated`, `bad_rows`, `notes`); serialised duration + seed + excursions into `notes`. |
-| E4 | First `eet_query` used `widget_id`, `variant`, `row_count` columns in `meta.query_log`. | Same reason — real columns are `widget`, `optimized` (boolean), `rows_returned`. | Rewrote the INSERT; the dashboard JOINs by `(widget, optimized)`. |
-| E5 | `ingest_api._source_columns` returned the three EET audit columns alongside the real 07 columns, so a baseline COPY would have a column-count mismatch. | `META_COLUMNS` was tuned for SDI/IER (3 audit cols). | Widened to include `source_ts`, `db_insert_ts`, `ingest_path`. A dedicated branch of the post-COPY UPDATE stamps `source_ts = EventTimestampUTC` and `ingest_path = 'batch'` for the 07 one-off. |
-| D1 | Historical 07 cadence is 3 hours per device, not sub-second. | The simulator pacing must stand in for "high-frequency" during the demo. | Documented honestly in `docs/milestone4_discovery.md`. The simulator paces at 2–3 s between micro-batch files for ~90 s so the dashboard visibly moves; the throughput number is the simulator's, not a real-sensor rate. |
-| D2 | Source breach flag vs computed breach flag — the design worried they would disagree. | Profiling showed 0 % disagreement at the medicine level across 293,425 rows. | Both flags are still stored (D4), the number goes in the report, and zone-level strictest-range disagreement will be re-measured at rehearsal. |
-| D3 | OTIF was already pre-computed in 03. | 03 ships with `OnTimeDeliveryFlag`, `InFullDeliveryFlag`, `OTIFFlag`. | EET recomputes anyway (parallel to the breach-flag recompute) and stores both so the report can state agreement. |
-| D4 | Empty-landing cascade trap we hit in SDI — a DAG that short-circuits silently leaves the dashboard looking dead. | Grafana plots zero-row gaps as "no data". | `eet_stream_ingest` logs a heartbeat row with zeros every run when the folder is empty; the line never breaks. |
-| D5 | `FactShipmentLine` was going to be duplicated into EET. | Would violate the "reuse conformed objects" rule and create two definitions of OTIF. | Decision D2: FactShipmentLine stays in IER, EET exposes `mart_eet.v_eet_shipment_otif` on top with the computed OTIF columns and freight efficiency measures. |
+| P1 | `eet_transform` crashed: `ConversionException "2026-13-45"`. | IER keeps deliberately malformed snapshot dates. The sensor join cast them strictly. | `TRY_CAST(SnapshotDate AS DATE)` in `eet_31`, so bad dates just don't join. |
+| P2 | `eet_refresh` could not stream without regenerating IER. | There was a single linear path. | Added a `@task.branch` (`skip_ier`) plus a `none_failed_min_one_success` trigger on the simulator. |
+| P3 | Zone labels read `WH006-WH006-AMB-01`. | The natural key already carried the warehouse prefix. | `regexp_replace` in the view and `StorageZoneID` in alerts and journeys. Existing alert rows were patched. |
+| P4 | Excursions were only visible after someone opened a dashboard. | There was no push channel. | `excursion_alerts` task → `meta.excursion_alert` (first run = BASELINE, then new Major/Critical = ALERT, optional webhook). Grafana shows a stat panel and a table. |
+| P5 | Traceability needed a per-batch answer, not a dashboard. | There was no query for it. | Widget e5 in `eet_query` plus `sql/queries/eet_e5_batch_traceability.sql` (psql, `-v batch=…`). |
+| P6 | The Power BI heatmap matrix did not render at all. | Conditional-format literals were wrapped in `expr`. | Bare `Literal` values in the FillRule gradient. |
+| P7 | Refreshing new view columns failed with "column does not exist in the rowset". | Power BI caches the Postgres schema per session. | Save, reopen, then refresh. |
+| P8 | Daily charts were unreadable (3 years × 24 zones). | Too many points and series. | Switched to monthly grain and split by zone type and carrier, with heatmaps for hour-of-day. |
+| P9 | KPI cards showed "(Blank)". | `COUNTROWS` over an empty filter returns BLANK. | Added `+ 0` to the count measures. |
+| P10 | Windows Power BI lost Postgres mid-refresh. | WSL shuts down about a minute after its last session closes. | Keep an Ubuntu terminal open during refresh and demo. |
+| E1–E5 | Workbook builder (merged cells) and `meta.*` column-name mismatches in early drafts. | Schemas were assumed rather than inspected. | Inspected with `\d` and rewrote against the real columns. 3 audit columns were added to `ingest_api` for stream rows. |
 
-Full log with every smaller debug step: `docs/milestone4_progress.md`.
+## 4. Problem-solving approach
 
-## 3. Problem-solving approach (DWH + BI)
+1. **Discover before designing.** We profiled 07 read-only: the 3-hour cadence,
+   1 vehicle per shipment (867 ↔ 867), 0 % source-vs-computed breach disagreement
+   at medicine level, and 100 % lot lineage back through sales.
+2. **Excel first.** The DWH and BI workbooks (X-rays, dims, facts, star schema, bus matrix)
+   were filled before any SQL. Any decision that discovery changed
+   was flagged before code was written.
+3. **Reuse, don't copy.** Conformed dims are materialised from `ier.*`.
+   `FactShipmentLine` stays in IER, and EET extends it with a view
+   (`v_eet_shipment_otif`), so OTIF has one definition.
+4. **Make every layer observable.** Each DAG writes to `meta.*`
+   (stream_log, query_log, storage_snapshot, excursion_alert), and Grafana reads only
+   those tables. A failure shows up as a number, not a silence.
+5. **Fix at the root, then prove nothing else moved.** Each fix (P1–P10) was followed
+   by tests T01–T05, base-vs-agg match checks e1–e5, and the SDI / IER row-count
+   regression.
+6. **Iterate dashboards with users.** Cluttered daily charts were replaced after
+   review (P8), and the Traceability tables became charts. The `.pbix` is regenerated
+   from code (`tools/powerbi/`), so a layout change is a rebuild, not a hand edit.
 
-Five stages, in order — the same shape that worked in M2 and M3.
+## 5. Key assumptions
 
-1. **Discovery** (`docs/milestone4_discovery.md`): profiled 07 in a
-   read-only DuckDB session; checked the breach-flag agreement (100 % at
-   medicine level), OTIF computability (pre-computed in 03), warehouse
-   zone cardinality (24), lot lineage back through 05 sales (100 %); and
-   wrote down every M3 lesson that applies (P27 rejected-row re-rejection,
-   P30 conformed-dim drift, P31 float tolerance, P32 bi_reader cannot
-   read `ods.*`).
-2. **Excel-first design** (`Milestone-4-Deliverables/Milestone.4.EET.DWH.Excel.xlsx`):
-   filled the business-X-ray, OLTP-X-ray, transform, dim, fact and
-   star-schema sheets, plus a full SDI + IER + EET **bus matrix** so Phase 4
-   can be read off one page. Decisions that changed as a result of
-   discovery were flagged at STOP 1 before any code was written.
-3. **Reuse of conformed IER objects** (`sql/eet/eet_28_conformed_reads.sql`,
-   `v_eet_shipment_otif`): DimDate / DimMedicine / DimLocation / DimWarehouse /
-   DimCarrier / DimPlant / DimBatch are MATERIALISED from `ier.*` into
-   `eet.*` rather than rebuilt. `FactShipmentLine` is extended by a VIEW,
-   not copied. The bus matrix in the DWH workbook shows the resulting
-   joinable constellation across SDI / IER / EET.
-4. **Streaming build** (the core of this milestone): a per-device
-   Gaussian simulator paced into micro-batch files; a 90 s Airflow DAG
-   that drains the folder, validates row-by-row, COPYs to Postgres, logs
-   to `meta.stream_log` with a heartbeat on idle; an end-of-period
-   marker that emits an Airflow Asset so the transform runs **once** at
-   period end (not after every micro-batch). Postgres-only writer, so
-   the micro-batch DAG never fights the DuckDB single-writer slot.
-5. **Test** (`sql/eet/eet_40_tests.sql` + `regression_sdi_ier` task in
-   `eet_transform`): 8 EET tests covering PK unique, Unknown-FK share,
-   `new = valid + rejected`, hourly/reading reconciliation, episode
-   readings all breaching, source-vs-computed informational count, plus
-   SDI and IER row-count drift against their Postgres copies.
-6. **Dashboards** (Grafana streaming + 4 Power BI pages via the build
-   guide) and **rehearsal**: reset to baseline, run refresh 2026-03 and
-   2026-04 with Grafana open, record the before→after numbers, then reset
-   again and verify the SDI / IER / 07-baseline row counts are unchanged.
+| # | Assumption |
+|---|---|
+| A1 | The allowed range is the medicine's `StorageMin/MaxTempC` and `MaxHumidityPct` (01). For zones, the strictest range of the medicines held that day is used. |
+| A2 | Episode severity: Minor ≤ 15 min, Major ≤ 60, Critical > 60. Only Major and Critical raise alerts (`config/eet_thresholds.yaml`). |
+| A3 | OTIF: on-time = delivered ≤ promised (0 grace days); in-full = received = shipped with 0 short and 0 damaged. |
+| A4 | MKT follows ICH Q1A with ΔH/R = 10,000 K. Latency is measured from the simulator write time. |
+| A5 | In-transit minutes are counted per hour bucket, so 1 breaching reading = 60 minutes. |
 
-## 4. Assumptions
-
-| # | Assumption | Source |
-|---|---|---|
-| A1 | Allowed temperature / humidity range per medicine is 01's `StorageMinTempC`, `StorageMaxTempC`, `MaxHumidityPct` (matches 07 exactly for every transit reading — profiled). | DimMedicine |
-| A2 | Breach = reading outside the **strictest** range of the medicines co-located with the sensor on the reading's day (zone mix). | `eet_31`, §3.2 of design |
-| A3 | MKT uses the ICH Q1A formula with ΔH/R = 10,000 K. | `config/eet_thresholds.yaml` |
-| A4 | On-Time = `ActualDeliveryDate ≤ PromisedDeliveryDate`; In-Full = `Shipped = Received AND Short = 0 AND Damaged = 0`. Grace: 0 days. In-full threshold: 100 %. | `config/eet_thresholds.yaml.otif` |
-| A5 | Latency = `db_insert_ts − source_ts`, where `source_ts` is the moment the simulator wrote the file. Business-event latency (`db_insert_ts − EventTimestampUTC`) is stored too but not what the streaming dashboard plots. | `eet_stream_ingest.py` |
-| A6 | Episode severity: Minor ≤ 15 min, Major ≤ 60 min, Critical > 60 min; Alerted when Major or Critical. | `config/eet_thresholds.yaml.excursion` |
-| A7 | One vehicle per shipment (profiling: 867 devices ↔ 867 shipments, 1:1). | `DimVehicle` keyed by `ShipmentID` |
-
-## 5. What each dashboard tells (one line)
-
-- **Streaming** — "the pipe is alive and timely, and here is what it dropped."
-- **Zone heatmap** — "where is a vaccine right now at risk?"
-- **Vehicle heatmap** — "which truck is drifting off its allowed band?"
-- **Carrier scorecard** — "who delivers on time, in full, cheaply?"
-- **Lot traceability** — "for this lot, prove the cold chain held — or
-  show me the episode and the pharmacies that received it."
-
-## 6. Ready for Phase 4 constellation
-
-The bus matrix on the `Star.Schema` sheet of the DWH workbook shows that
-every EET fact joins to every SDI / IER fact through the conformed
-DimDate + DimMedicine + DimWarehouse + DimLot. Specifically:
-
-- FactSensorReading ⨝ DimLot ⨝ FactPharmacySales → excursion-to-pharmacy
-  recall-impact trace (previewed as `v_eet_recall_impact`).
-- FactExcursion ⨝ DimMedicine ⨝ FactHospitalDemand → hospital
-  exposure estimate.
-- FactThermalExposureHourly ⨝ DimLot ⨝ FactInventorySnapshot →
-  cold-chain compliance per lot-day, including quarantined packs.
-
-The Phase 4 constellation report builds on exactly these joins.
+**Phase 4 readiness:** every EET fact shares DimDate, DimMedicine, DimWarehouse and DimBatch
+with SDI / IER (bus matrix in the DWH workbook). This enables excursion → pharmacy
+recall impact (via FactPharmacySales) and lot-day compliance against
+FactInventorySnapshot.
