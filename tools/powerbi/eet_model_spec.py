@@ -30,7 +30,7 @@ COLUMNS = {
     V: [("DateKey", I), ("HourOfDay", I), ("VehicleKey", I), ("ShipmentID", S), ("CarrierID", S),
         ("TransportMode", S), ("readings", D), ("readings_out_of_range", D), ("minutes_out_of_range", D),
         ("degree_minutes", D), ("peak_deviation_c", D), ("avg_temp_c", D), ("FullDate", T),
-        ("carrier_name", S), ("hour_label", S)],
+        ("carrier_name", S), ("hour_label", S), ("month_start", T)],
     E: [("excursion_key", I), ("episode_start", T), ("start_date", T), ("start_hour", I),
         ("duration_minutes", D), ("peak_deviation_c", D), ("degree_minutes", D), ("severity", S),
         ("alerted_flag", S), ("breach_kind", S), ("location_type", S), ("location", S),
@@ -43,7 +43,7 @@ COLUMNS = {
          ("excursion_count", I), ("critical_episodes", D), ("status", S), ("MedicineID", S),
          ("medicine_name", S), ("ProductionBatchID", S), ("ExpiryDate", T)],
     J: [("production_batch_id", S), ("medicine_id", S), ("medicine_name", S), ("stage_order", I),
-        ("stage", S), ("event_ts", T), ("event_date", T), ("location", S), ("reference", S),
+        ("stage", S), ("event_ts", T), ("event_date", T), ("event_month", T), ("location", S), ("reference", S),
         ("carrier", S), ("quantity_packs", I), ("severity", S), ("detail", S)],
     RS: [("etl_batch_id", S), ("refresh_label", S), ("started_at", T), ("finished_at", T), ("status", S)],
 }
@@ -92,7 +92,7 @@ MEASURES = [
     (V, "Rows Loaded P2", f'FORMAT(COUNTROWS({V}), "#,0") & " shipment-hours"', None, "Cards"),
     # ---- episodes (used on pages 1 and 4) ---------------------------------
     (E, "Episodes", f"COUNTROWS({E})", "#,0", "Episodes"),
-    (E, "Critical Episodes", f'CALCULATE(COUNTROWS({E}), {E}[severity] = "Critical")', "#,0", "Episodes"),
+    (E, "Critical Episodes", f'CALCULATE(COUNTROWS({E}), {E}[severity] = "Critical") + 0', "#,0", "Episodes"),
     (E, "Alerted Episodes", f'CALCULATE(COUNTROWS({E}), {E}[alerted_flag] = "Y")', "#,0", "Episodes"),
     (E, "Episode Minutes", f"SUM({E}[duration_minutes])", "#,0", "Episodes"),
     # ---- page 3: carriers --------------------------------------------------
@@ -106,9 +106,9 @@ MEASURES = [
     (C, "Rows Loaded P3", f'FORMAT(COUNTROWS({C}), "#,0") & " shipment lines"', None, "Cards"),
     # ---- page 4: traceability ---------------------------------------------
     (LT, "Lots Monitored", f"COUNTROWS({LT})", "#,0", "Lots"),
-    (LT, "Quarantine Lots", f'CALCULATE(COUNTROWS({LT}), {LT}[status] = "Quarantine candidate")', "#,0", "Lots"),
-    (LT, "At Risk Lots", f'CALCULATE(COUNTROWS({LT}), {LT}[status] = "At risk")', "#,0", "Lots"),
-    (LT, "Lot Excursions", f"SUM({LT}[excursion_count])", "#,0", "Lots"),
+    (LT, "Quarantine Lots", f'CALCULATE(COUNTROWS({LT}), {LT}[status] = "Quarantine candidate") + 0', "#,0", "Lots"),
+    (LT, "At Risk Lots", f'CALCULATE(COUNTROWS({LT}), {LT}[status] = "At risk") + 0', "#,0", "Lots"),
+    (LT, "Lot Excursions", f"SUM({LT}[excursion_count]) + 0", "#,0", "Lots"),
     (LT, "Lot Minutes Out", f"SUM({LT}[total_minutes_out])", "#,0", "Lots"),
     (J, "Journey Events", f"COUNTROWS({J})", "#,0", "Lots"),
     (J, "Journey Packs", f"SUM({J}[quantity_packs])", "#,0", "Lots"),
@@ -136,11 +136,11 @@ MEASURES += [(t, n, e, None, "Hover text") for t, n, e in HOVER]
 
 COLUMN_FORMATS = {
     Z: {"minutes_out_of_range": "#,0", "readings": "#,0", "avg_temp_c": "0.00"},
-    V: {"minutes_out_of_range": "#,0", "readings": "#,0", "avg_temp_c": "0.00"},
     E: {"duration_minutes": "#,0", "peak_deviation_c": "0.00", "degree_minutes": "#,0"},
     C: {"freight_cost_usd": USD2, "shipped_packs": "#,0"},
     LT: {"avg_mkt_c": "0.00", "total_minutes_out": "#,0", "critical_episodes": "0"},
-    J: {"quantity_packs": "#,0", "event_ts": "yyyy-mm-dd hh:nn"},
+    V: {"minutes_out_of_range": "#,0", "readings": "#,0", "avg_temp_c": "0.00", "month_start": "mmm yyyy"},
+    J: {"quantity_packs": "#,0", "event_ts": "yyyy-mm-dd hh:nn", "event_month": "mmm yyyy"},
 }
 
 # sort orders: hour labels by hour, journey stage by stage order

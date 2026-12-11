@@ -321,9 +321,14 @@ def body_visuals(pid):
                     "day 0-23 (columns); darker cells are worse.",
                     rows=(V, "carrier_name"), columns=(V, "HourOfDay"),
                     value=(V, "Transit Minutes Out", "Minutes out")),
-            chart("lineChart", "line_transit_day", ROW3L, "Minutes out of range in transit per day",
-                  "Line chart: in-transit minutes out of range per day.",
-                  category=(V, "FullDate"), ys=[(V, "Transit Minutes Out", "Minutes out")]),
+            # breaches in transit are rare (none in the 07 baseline), so a daily line is a flat
+            # zero with one spike: show monitored vs breached shipments per month instead
+            chart("clusteredColumnChart", "col_transit_month", ROW3L,
+                  "Shipments monitored vs shipments with a breach, per month",
+                  "Column chart: per dispatch month, shipments with a logger and shipments with at least one "
+                  "reading out of range.",
+                  category=(V, "month_start"),
+                  ys=[(V, "Shipments Monitored", "Monitored"), (V, "Shipments Breached", "With a breach")]),
             chart("clusteredBarChart", "bar_mode", ROW3R, "Breach rate % of readings by transport mode",
                   "Bar chart: percent of in-transit readings out of range, per transport mode.",
                   category=(V, "TransportMode"), ys=[(V, "Transit Breach Rate %", "Breach rate %")],
@@ -345,23 +350,19 @@ def body_visuals(pid):
                   sort=(C, "OTIF %", True, "Ascending")),
         ]
     return [
-        table("tbl_journey", ROW2, "Batch journey (pick a batch in the sidebar)",
-              "Table: every event of the selected batch in time order: released, dispatched, delivered, "
-              "received into a zone, and each temperature excursion.",
-              [(J, "production_batch_id", False, "Batch"), (J, "event_ts", False, "When"),
-               (J, "stage", False, "Stage"), (J, "location", False, "Where"),
-               (J, "reference", False, "Reference"), (J, "carrier", False, "Carrier"),
-               (J, "quantity_packs", False, "Packs"), (J, "severity", False, "Severity"),
-               (J, "detail", False, "Detail")],
-              sort=(J, "event_ts", False, "Ascending")),
-        table("tbl_lots", ROW3L, "Cold-chain verdict per lot (worst first)",
-              "Table: per lot, excursions, critical episodes, minutes out of range, mean kinetic temperature "
-              "and status.",
-              [(LT, "ProductionBatchID", False, "Batch"), (LT, "medicine_name", False, "Medicine"),
-               (LT, "excursion_count", False, "Excursions"), (LT, "critical_episodes", False, "Critical"),
-               (LT, "total_minutes_out", False, "Minutes out"), (LT, "avg_mkt_c", False, "MKT °C"),
-               (LT, "status", False, "Status")],
-              sort=(LT, "total_minutes_out", False, "Descending")),
+        chart("columnChart", "col_journey_month", ROW2,
+              "Batch timeline: events per month by stage (pick a batch in the sidebar)",
+              "Stacked column chart: events of the selected batch per month, coloured by stage: released, "
+              "dispatched, delivered, received into a zone, and each temperature excursion.",
+              category=(J, "event_month"), series=(J, "stage"),
+              ys=[(J, "Journey Events", "Events")]),
+        chart("barChart", "bar_lot_minutes", ROW3L,
+              "Minutes out of range per batch, coloured by status (worst first)",
+              "Stacked bar chart: minutes out of the allowed range for each monitored batch, coloured by its "
+              "cold-chain status, worst first.",
+              category=(LT, "ProductionBatchID"), series=(LT, "status"),
+              ys=[(LT, "Lot Minutes Out", "Minutes out")],
+              sort=(LT, "Lot Minutes Out", True, "Descending")),
         chart("clusteredBarChart", "bar_lot_status", ROW3R, "Lots by cold-chain status",
               "Bar chart: number of monitored lots per cold-chain status.",
               category=(LT, "status"), ys=[(LT, "Lots Monitored", "Lots")],

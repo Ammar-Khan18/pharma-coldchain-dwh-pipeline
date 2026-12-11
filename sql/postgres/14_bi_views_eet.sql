@@ -36,7 +36,8 @@ SELECT
     a.*,
     d."FullDate",
     coalesce(c."CarrierName", a."CarrierID") AS carrier_name,
-    lpad(a."HourOfDay"::text, 2, '0') || ':00' AS hour_label
+    lpad(a."HourOfDay"::text, 2, '0') || ':00' AS hour_label,
+    date_trunc('month', d."FullDate")::date    AS month_start
 FROM mart_eet.agg_excursion_heatmap_vehicle a
 JOIN mart_eet."DimDate" d ON d."DateKey" = a."DateKey"
 LEFT JOIN mart_eet."DimCarrier" c ON c."CarrierID" = a."CarrierID";
@@ -154,6 +155,7 @@ SELECT b."ProductionBatchID" AS production_batch_id,
        b.medicine_name,
        ev.stage_order, ev.stage, ev.event_ts,
        ev.event_ts::date     AS event_date,
+       date_trunc('month', ev.event_ts)::date AS event_month,
        ev.location, ev.reference, ev.carrier, ev.quantity_packs, ev.severity, ev.detail
   FROM ev
   JOIN b ON b."BatchKey" = ev."BatchKey";
