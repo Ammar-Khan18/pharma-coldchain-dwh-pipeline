@@ -15,6 +15,7 @@
 #   meta.storage_snapshot         DELETE WHERE mart = 'eet'
 #   meta.generation_log           DELETE WHERE mart = 'eet'
 #   meta.pipeline_run             DELETE WHERE phase = 'P3_EET'
+#   meta.excursion_alert          TRUNCATE (EET-only table; next run re-baselines)
 #   DuckDB schema eet             DROP CASCADE
 #   Postgres schema mart_eet      DROP SCHEMA mart_eet CASCADE
 #   marts/partitions/eet/         rm -rf
@@ -90,6 +91,7 @@ cat <<PLAN
                 meta.storage_snapshot WHERE mart = 'eet'
                 meta.generation_log   WHERE mart = 'eet'
                 meta.pipeline_run     WHERE phase = 'P3_EET'
+                meta.excursion_alert  (all rows; EET-only)
   Will DROP     DuckDB schema eet   (schema eet in ${DUCK})
                 Postgres schema mart_eet CASCADE
   Will rm -rf   marts/partitions/eet/
@@ -118,6 +120,11 @@ DELETE FROM meta.query_log        WHERE mart = 'eet';
 DELETE FROM meta.storage_snapshot WHERE mart = 'eet';
 DELETE FROM meta.generation_log   WHERE mart = 'eet';
 DELETE FROM meta.pipeline_run     WHERE phase = 'P3_EET';
+DO \$\$ BEGIN
+  IF to_regclass('meta.excursion_alert') IS NOT NULL THEN
+    TRUNCATE meta.excursion_alert RESTART IDENTITY;
+  END IF;
+END \$\$;
 COMMIT;
 SQL
 

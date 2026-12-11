@@ -76,6 +76,15 @@ def eet_refresh():
 
     conf = validate_conf()
 
+    @task.branch
+    def choose_path(conf: dict) -> str:
+        """skip_ier=True (rehearsals) goes straight to the stream simulator."""
+        skip = str(conf.get("skip_ier", False)).strip().lower() in ("1", "true", "yes", "y")
+        print(f"[eet_refresh] skip_ier={skip}")
+        return "run_stream_simulator" if skip else "trigger_ier_generate"
+
+    path = choose_path(conf)
+
     trigger_ier = TriggerDagRunOperator(
         task_id="trigger_ier_generate",
         trigger_dag_id="ier_generate",
@@ -87,9 +96,11 @@ def eet_refresh():
         allowed_states=["success"],
         failed_states=["failed"],
     )
-    # skip_ier lets you re-run just the EET part during a rehearsal.
+    # skip_ier lets you re-run just the EET part during a rehearsal: the
+    # branch skips trigger_ier_generate, and the simulator's trigger rule
+    # lets it run when its IER upstream was skipped (but not when it failed).
 
-    @task
+    @task(trigger_rule="none_failed_min_one_success")
     def run_stream_simulator(conf: dict) -> dict:
         """Spawn generator/eet_generate.py in-process (same venv)."""
         REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -108,7 +119,8 @@ def eet_refresh():
         )
 
     streamed = run_stream_simulator(conf)
-    conf >> trigger_ier >> streamed
+    path >> [trigger_ier, streamed]
+    trigger_ier >> streamed
 
 
 eet_refresh()

@@ -49,7 +49,9 @@ wh_med_lookup AS (
     LEFT JOIN stg.ods_warehouse w
            ON w."WarehouseID"   = i."WarehouseID"
           AND w."StorageZoneID" = i."StorageZoneID"
-          AND w."SnapshotDate"  = CAST(i."EventTimestampUTC" AS DATE)
+          -- TRY_CAST: ods.warehouse keeps the IER generator's deliberately
+          -- malformed rows (e.g. '2026-13-45'); they must not break EET.
+          AND TRY_CAST(w."SnapshotDate" AS DATE) = CAST(i."EventTimestampUTC" AS DATE)
     LEFT JOIN eet."DimMedicine" m
            ON m."MedicineID" = w."MedicineID"
     LEFT JOIN stg.ods_master med

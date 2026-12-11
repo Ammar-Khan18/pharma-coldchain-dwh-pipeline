@@ -267,6 +267,95 @@ def eet_transform():
             print(f"  published {r['table']:<40} {r['rows']:>10,} rows  {r['seconds']:>7.3f}s")
         return out
 
+    @task
+    def excursion_alerts(etl_batch_id: str) -> dict:
+        """WBS 5.2.3: raise an alert for every NEW Major/Critical excursion episode.
+
+        Reads the just-published mart_eet (Postgres), so it never holds the DuckDB
+        lock. An episode is keyed by DeviceID + start timestamp (FactExcursion is
+        rebuilt each run, so its surrogate key is not stable). The very first run
+        records the historic episodes as BASELINE without announcing them; every
+        run after that announces what is new: a WARNING line per episode in this
+        task's log, a row in meta.excursion_alert (Grafana "Excursion alerts"
+        panel) and, if the Airflow Variable EET_ALERT_WEBHOOK is set, one POST
+        to that webhook (Slack-compatible {"text": ...} body)."""
+        import json
+        import logging
+        import urllib.request
+
+        log = logging.getLogger("airflow.task")
+        ddl = (REPO_ROOT / "sql" / "postgres" / "15_eet_excursion_alert.sql").read_text(encoding="utf-8")
+        with psycopg2.connect(_pg_dsn()) as conn, conn.cursor() as cur:
+            cur.execute(ddl)
+            cur.execute("SELECT count(*) FROM meta.excursion_alert")
+            first_run = cur.fetchone()[0] == 0
+            status = "BASELINE" if first_run else "ALERT"
+            cur.execute("""
+                INSERT INTO meta.excursion_alert
+                    (etl_batch_id, status, device_id, episode_start, episode_end, severity,
+                     duration_minutes, peak_deviation_c, min_temp_c, max_temp_c,
+                     location_type, location, medicine_id, production_batch_id)
+                SELECT %s, %s, d."DeviceID", e."EpisodeStartTimestamp", e."EpisodeEndTimestamp",
+                       e."SeverityBand", e."DurationMinutes", e."PeakDeviationC",
+                       e."MinTempC_Episode", e."MaxTempC_Episode",
+                       CASE WHEN e."ZoneKey" <> -1 THEN 'Zone'
+                            WHEN e."VehicleKey" NOT IN (-1, -2) THEN 'Vehicle'
+                            ELSE 'Unknown' END,
+                       CASE WHEN e."ZoneKey" <> -1 THEN z."StorageZoneID"
+                            WHEN e."VehicleKey" NOT IN (-1, -2) THEN v."ShipmentID"
+                            ELSE 'UNKNOWN' END,
+                       m."MedicineID", b."ProductionBatchID"
+                  FROM mart_eet."FactExcursion" e
+                  JOIN mart_eet."DimDevice" d ON d."DeviceKey" = e."DeviceKey"
+                  LEFT JOIN mart_eet."DimZone" z     ON z."ZoneKey"     = e."ZoneKey"
+                  LEFT JOIN mart_eet."DimVehicle" v  ON v."VehicleKey"  = e."VehicleKey"
+                  LEFT JOIN mart_eet."DimMedicine" m ON m."MedicineKey" = e."MedicineKey"
+                  LEFT JOIN mart_eet."DimBatch" b    ON b."BatchKey"    = e."LotKey"
+                 WHERE e."AlertedFlag" = 'Y'
+                 ORDER BY e."EpisodeStartTimestamp"
+                ON CONFLICT (device_id, episode_start) DO NOTHING
+                RETURNING alert_id, device_id, episode_start, severity, duration_minutes,
+                          peak_deviation_c, location_type, location, production_batch_id
+            """, (etl_batch_id, status))
+            new = cur.fetchall()
+
+        if first_run:
+            print(f"excursion_alerts: first run, {len(new)} historic Major/Critical episodes "
+                  f"recorded as BASELINE (not announced)")
+            return {"status": "BASELINE", "recorded": len(new), "alerts": 0}
+
+        for (aid, dev, start, sev, dur, peak, ltype, loc, batch) in new:
+            log.warning("EXCURSION ALERT #%s: %s excursion on %s %s (device %s), started %s, "
+                        "%.0f min, peak %.2f C outside range, batch %s",
+                        aid, sev, ltype.lower(), loc, dev, start, float(dur or 0),
+                        float(peak or 0), batch or "unknown")
+
+        webhook = None
+        try:
+            webhook = Variable.get("EET_ALERT_WEBHOOK")
+        except Exception:
+            webhook = os.environ.get("EET_ALERT_WEBHOOK")
+        if new and webhook:
+            lines = [f"*{len(new)} new cold-chain excursion(s)* (run {etl_batch_id})"]
+            lines += [f"• {sev} on {ltype.lower()} {loc}: {float(dur or 0):.0f} min, "
+                      f"peak {float(peak or 0):.2f} °C out, batch {batch or '?'}"
+                      for (_, _, _, sev, dur, peak, ltype, loc, batch) in new[:20]]
+            req = urllib.request.Request(webhook, data=json.dumps({"text": "\n".join(lines)}).encode(),
+                                         headers={"Content-Type": "application/json"})
+            try:
+                urllib.request.urlopen(req, timeout=10)
+                hook = "sent"
+            except Exception as exc:   # an unreachable webhook must not fail the mart
+                hook = f"failed: {exc}"[:200]
+                log.warning("excursion_alerts: webhook failed: %s", exc)
+            with psycopg2.connect(_pg_dsn()) as conn, conn.cursor() as cur:
+                cur.execute("UPDATE meta.excursion_alert SET webhook_status = %s "
+                            "WHERE alert_id = ANY(%s)", (hook, [r[0] for r in new]))
+
+        print(f"excursion_alerts: {len(new)} new alert(s)"
+              + ("" if new else " - no new Major/Critical episodes this run"))
+        return {"status": "ALERT", "recorded": len(new), "alerts": len(new)}
+
     @task(pool=POOL)
     def regression_sdi_ier(etl_batch_id: str) -> dict:
         """Check SDI/IER row counts in DuckDB match Postgres mart/mart_ier."""
@@ -326,10 +415,11 @@ def eet_transform():
     ep = export_partitions(b)
     ck = checkpoint(b)
     pb = publish(b)
+    al = excursion_alerts(b)
     rg = regression_sdi_ier(b)
     fn = finish(b)
 
-    cs >> cc >> v >> d >> th >> f1 >> f2 >> f3 >> f4 >> dt >> ag >> ep >> ck >> pb >> rg >> fn
+    cs >> cc >> v >> d >> th >> f1 >> f2 >> f3 >> f4 >> dt >> ag >> ep >> ck >> pb >> al >> rg >> fn
 
 
 eet_transform()

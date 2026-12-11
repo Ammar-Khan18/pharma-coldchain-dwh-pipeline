@@ -127,6 +127,47 @@ WIDGETS = [
              GROUP BY 1,2 ORDER BY 1,2 LIMIT 200
         """,
     },
+    {
+        # WBS 5.4.3 - batch traceability lookup: per production batch, the
+        # cold-chain verdict a QA user needs before release/recall.  BASE
+        # rebuilds it from the hourly + excursion facts; AGG reads the
+        # pre-computed lot status table.  The full journey (release ->
+        # dispatch -> delivery -> receipt -> excursions) is served by
+        # mart_eet.v_eet_batch_journey / sql/queries/eet_e5_batch_traceability.sql.
+        "id": "e5_batch_traceability",
+        "name": "Batch traceability lookup (cold-chain verdict per batch)",
+        "base": """
+            WITH h AS (
+                SELECT "LotKey", sum("MinutesOutOfRange") mins
+                  FROM eet."FactThermalExposureHourly"
+                 WHERE "LotKey" <> -1
+                 GROUP BY 1),
+            e AS (
+                SELECT "LotKey", count(*) n,
+                       sum(CASE WHEN "SeverityBand" = 'Critical' THEN 1 ELSE 0 END) crit
+                  FROM eet."FactExcursion"
+                 WHERE "LotKey" <> -1
+                 GROUP BY 1)
+            SELECT b."ProductionBatchID",
+                   coalesce(e.n, 0)    excursions,
+                   coalesce(e.crit, 0) critical,
+                   CAST(h.mins AS DOUBLE) minutes_out,
+                   CASE WHEN coalesce(e.crit, 0) > 0 OR h.mins > 120 THEN 'Quarantine candidate'
+                        WHEN coalesce(e.n, 0) > 0 OR h.mins > 15     THEN 'At risk'
+                        ELSE 'Compliant' END status
+              FROM h
+              LEFT JOIN e USING ("LotKey")
+              JOIN eet."DimBatch" b ON b."BatchKey" = h."LotKey"
+             ORDER BY 1
+        """,
+        "agg": """
+            SELECT "WarehouseLotID", excursion_count, critical_episodes,
+                   CAST(total_minutes_out AS DOUBLE), status
+              FROM eet.agg_lot_cold_chain_status
+             WHERE "WarehouseLotID" IS NOT NULL
+             ORDER BY 1
+        """,
+    },
 ]
 
 

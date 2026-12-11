@@ -95,6 +95,41 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "New excursion alerts (last 24 h)",
+      "description": "Major/Critical episodes raised by eet_transform.excursion_alerts (meta.excursion_alert, status ALERT). BASELINE rows are history recorded on the first run and never announced.",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 8, "w": 6, "x": 0, "y": 24 },
+      "targets": [
+        {
+          "format": "table",
+          "rawSql": "SELECT count(*) AS alerts FROM meta.excursion_alert WHERE status = 'ALERT' AND alerted_at > now() - interval '24 hours'",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] }
+        }
+      },
+      "options": { "colorMode": "background", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Excursion alerts (newest first)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "ida_postgres" },
+      "gridPos": { "h": 8, "w": 18, "x": 6, "y": 24 },
+      "targets": [
+        {
+          "format": "table",
+          "rawSql": "SELECT alert_id AS \"#\", alerted_at, status, severity, location_type, location, device_id, production_batch_id AS batch, medicine_id, episode_start, round(duration_minutes, 0) AS minutes, peak_deviation_c, webhook_status FROM meta.excursion_alert ORDER BY (status = 'ALERT') DESC, alerted_at DESC, alert_id DESC LIMIT 50",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }
