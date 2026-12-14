@@ -19,3 +19,10 @@ marts/partitions/
 # Milestone 2 BI report (PDF + dashboard screenshots). Built locally; the
 # deliverable gets copied to a deliverables folder when it is handed in.
 /docs/
+
+# Portable Grafana install (downloaded per-machine, ~200 MB) and its runtime
+# data. Dashboards and provisioning under bi/grafana/ stay tracked.
+/bi/grafana/grafana-*/
+/bi/grafana/grafana-*.zip
+/bi/grafana/grafana-data/
+/.local/
