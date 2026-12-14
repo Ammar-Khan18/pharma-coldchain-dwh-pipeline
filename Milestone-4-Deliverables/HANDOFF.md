@@ -131,11 +131,13 @@ land in `ods.rejected_rows` with mart='eet'.
 
 ## 7. Known sharp edges (read before you change things)
 
-1. **`eet_refresh` always re-runs IER.** The DAG exposes a `skip_ier`
-   param but the `trigger_ier_generate` task runs unconditionally.
-   Workaround used in rehearsal: call `eet_generate.run(...)` directly
-   (as in §6) and then `eet_stream_ingest`. Proper fix is a
-   `BranchPythonOperator` gating the trigger.
+1. **`eet_refresh` honours `skip_ier`.** A `@task.branch` (`choose_path`)
+   now routes between `trigger_ier_generate` and an `EmptyOperator`
+   (`skip_ier_task`); both feed `run_stream_simulator`, which uses
+   `trigger_rule="none_failed_min_one_success"` to join the paths.
+   Pass `{"skip_ier": true}` in `--conf` during rehearsals to re-run
+   just the stream path; omit it (or `false`) for a full refresh that
+   regenerates 02/03/04 through `ier_generate` first.
 2. **DimBatch grain = `ProductionBatchID`, not `WarehouseLotID`.** IER
    never built a WarehouseLotID dim. If recall-scope needs
    WarehouseLotID granularity, add a new dim from `ods.warehouse`;

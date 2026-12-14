@@ -29,6 +29,7 @@ from pathlib import Path
 
 from airflow.sdk import Variable, dag, get_current_context, task
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
+from airflow.providers.standard.operators.empty import EmptyOperator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ida_dag_utils import pipeline_run_failure  # noqa: E402
@@ -81,7 +82,7 @@ def eet_refresh():
         """skip_ier=True (rehearsals) goes straight to the stream simulator."""
         skip = str(conf.get("skip_ier", False)).strip().lower() in ("1", "true", "yes", "y")
         print(f"[eet_refresh] skip_ier={skip}")
-        return "run_stream_simulator" if skip else "trigger_ier_generate"
+        return "skip_ier_task" if skip else "trigger_ier_generate"
 
     path = choose_path(conf)
 
@@ -96,9 +97,11 @@ def eet_refresh():
         allowed_states=["success"],
         failed_states=["failed"],
     )
-    # skip_ier lets you re-run just the EET part during a rehearsal: the
-    # branch skips trigger_ier_generate, and the simulator's trigger rule
-    # lets it run when its IER upstream was skipped (but not when it failed).
+
+    skip_ier_task = EmptyOperator(task_id="skip_ier_task")
+    # Branch-join: choose_path picks exactly one of {trigger_ier_generate,
+    # skip_ier_task}; the other is skipped. run_stream_simulator joins both
+    # via none_failed_min_one_success so it runs after either path.
 
     @task(trigger_rule="none_failed_min_one_success")
     def run_stream_simulator(conf: dict) -> dict:
@@ -119,8 +122,8 @@ def eet_refresh():
         )
 
     streamed = run_stream_simulator(conf)
-    path >> [trigger_ier, streamed]
-    trigger_ier >> streamed
+    path >> [trigger_ier, skip_ier_task]
+    [trigger_ier, skip_ier_task] >> streamed
 
 
 eet_refresh()
