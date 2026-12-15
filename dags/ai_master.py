@@ -21,8 +21,10 @@ WHY THESE SENSORS AND NOT THE OBVIOUS ONES
   * Not AssetAll / asset scheduling. An Airflow Asset event carries no
     business period, so an event from the WRONG month satisfies the
     condition and ai_transform integrates a month that is not there yet.
-    These sensors poll meta.pipeline_run for
-    dag_id='<mart>_transform' AND status='SUCCESS' AND the run's period.
+    These sensors tie the period in through the generated FILE NAMES in
+    meta.batch_log (sdi, ier) and the published readings (eet), then require
+    a <mart>_transform SUCCESS that started after that data was loaded --
+    see _sensor() for the exact rules.
   * Not a deferrable ExternalTaskSensor. It needs the triggerer, and more
     importantly it matches on logical_date, which again is not the period.
   * mode="reschedule", not "poke". Poke mode holds its worker slot for the
@@ -63,7 +65,7 @@ for sub in ("generator", "dags"):
 
 import ai_generate as AIGEN                      # noqa: E402
 from ida_dag_utils import (                      # noqa: E402
-    log_dag_run, log_task_event, pipeline_run_failure, write_sla,
+    default_args_m5, log_dag_run, write_sla,
 )
 
 DAG_ID = "ai_master"
@@ -72,17 +74,7 @@ SLA_FILE = REPO_ROOT / "config" / "ai_sla.yaml"
 # Shared default_args, extending what every other DAG in the project already
 # carries. The three callbacks are what populate meta.task_event_log, so
 # retries become visible in Postgres and not just in the Airflow UI.
-default_args = {
-    "owner": "ida",
-    "retries": 2,
-    "retry_delay": timedelta(minutes=1),
-    "retry_exponential_backoff": True,
-    "max_retry_delay": timedelta(minutes=10),
-    "execution_timeout": timedelta(minutes=45),
-    "on_failure_callback": [pipeline_run_failure, log_task_event("FAILED")],
-    "on_retry_callback": log_task_event("UP_FOR_RETRY"),
-    "on_success_callback": log_task_event("SUCCESS"),
-}
+default_args = default_args_m5()   # shared retry/backoff/callbacks, dags/ida_dag_utils.py
 
 
 def _sla_cfg() -> dict:
@@ -205,14 +197,28 @@ def ai_master():
             seconds_per_day=cfg["seconds_per_day"],
             stream_seconds=cfg["stream_seconds"], excursions=cfg["excursions"],
             run_id="aimaster_" + datetime.now().strftime("%Y%m%dT%H%M%S"))
+        from datetime import timezone
+        gen_started = datetime.now(timezone.utc)
         results = g.run_period()
+        gen_finished = datetime.now(timezone.utc)
         failed = {t: r.error for t, r in results.items() if r.error}
         if failed:
             raise RuntimeError(f"generator threads failed: {failed}")
         summary = {t: r.rows_generated for t, r in sorted(results.items())}
-        print(f"run_ai_generate: {summary}")
+        # The batch files this run wrote (basename only). The sensors wait for
+        # exactly these names in meta.batch_log, which is how a period is tied
+        # to an ingest: the file name carries it (..._gen_2026-06.csv).
+        # Built from the period, exactly as generate.py / ier_generate.py name
+        # them; T01/T05/T06 report only the stem in source_file.
+        files = sorted(f"{AIGEN.THREAD_SOURCE[t]}__gen_{cfg['period']}.csv"
+                       for t, r in results.items()
+                       if t in ("T01", "T02", "T03", "T04", "T05", "T06")
+                       and r.files_written)
+        print(f"run_ai_generate: {summary}; batch files: {files}")
         return {"period": cfg["period"], "rows": summary,
-                "total_rows": sum(summary.values()),
+                "total_rows": sum(summary.values()), "files": files,
+                "generated_started_at": gen_started.isoformat(),
+                "generated_finished_at": gen_finished.isoformat(),
                 "sensor_timeout_min": cfg["sensor_timeout_min"]}
 
     # -----------------------------------------------------------------
@@ -222,32 +228,78 @@ def ai_master():
         @task.sensor(task_id=f"wait_{mart}", mode="reschedule",
                      poke_interval=30, timeout=60 * 60, soft_fail=False)
         def _sensor(info: dict):
+            """Period-aware readiness of one mart, from what the pipeline
+            itself records -- never from recency alone.
+
+            The mart transforms do not know which period they integrated (they
+            are Asset-triggered by their ingest and log refresh_label
+            'transform'), so the period is tied in through the FILE NAMES:
+
+              sdi / ier  every batch file this ai_generate run wrote for the
+                         mart (e.g. 05_pharmacy_sales_data__gen_2026-06.csv)
+                         is in meta.batch_log as SUCCESS, loaded after the
+                         generator started; AND a <mart>_transform SUCCESS
+                         that STARTED after the last of those loads finished
+                         (so it read them all).
+              eet        an eet_transform SUCCESS that started after the
+                         generator finished (eet_transform only runs on the
+                         stream's end-of-period marker, written last), AND the
+                         published mart_eet.FactSensorReading holds readings
+                         dated in the period.
+            """
             import psycopg2
             from airflow.sdk import Connection
             c = Connection.get("ida_postgres")
             dsn = (f"host={c.host} port={c.port or 5432} dbname={c.schema} "
                    f"user={c.login} password={c.password}")
             period = info["period"]
+            y, m = (int(x) for x in period.split("-"))
+            first_key = y * 10000 + m * 100 + 1
+            next_key = (y + (m // 12)) * 10000 + ((m % 12) + 1) * 100 + 1
+            prefixes = {"sdi": ("01_", "05_", "06_"), "ier": ("02_", "03_", "04_")}
             with psycopg2.connect(dsn) as conn, conn.cursor() as cur:
-                # The period is not a column on pipeline_run, so it is matched
-                # the way the DAGs actually record it: in refresh_label or
-                # notes. Matching on recency alone would accept a run from an
-                # earlier month that happened to finish after this trigger.
-                cur.execute(
-                    "SELECT etl_batch_id, finished_at FROM meta.pipeline_run "
-                    "WHERE dag_id = %s AND status = 'SUCCESS' "
-                    "  AND (refresh_label LIKE %s OR notes LIKE %s "
-                    "       OR etl_batch_id LIKE %s) "
-                    "ORDER BY finished_at DESC LIMIT 1",
-                    (f"{mart}_transform", f"%{period}%", f"%{period}%",
-                     f"%{period}%"),
-                )
+                if mart in prefixes:
+                    expected = [f for f in info.get("files", [])
+                                if f.startswith(prefixes[mart])]
+                    if not expected:
+                        print(f"wait_{mart}: generator wrote no {mart} files for "
+                              f"{period}; nothing to wait for")
+                        return True
+                    cur.execute(
+                        "SELECT source_file, max(finished_at) FROM meta.batch_log "
+                        "WHERE dag_id = %s AND status = 'SUCCESS' "
+                        "  AND source_file = ANY(%s) AND finished_at >= %s "
+                        "GROUP BY source_file",
+                        (f"{mart}_ingest", expected, info["generated_started_at"]))
+                    loaded = dict(cur.fetchall())
+                    missing = [f for f in expected if f not in loaded]
+                    if missing:
+                        print(f"wait_{mart}: {len(loaded)}/{len(expected)} {period} "
+                              f"files ingested; waiting for {missing}")
+                        return False
+                    last_load = max(loaded.values())
+                    cur.execute(
+                        "SELECT etl_batch_id, finished_at FROM meta.pipeline_run "
+                        "WHERE dag_id = %s AND status = 'SUCCESS' AND started_at >= %s "
+                        "ORDER BY finished_at DESC LIMIT 1",
+                        (f"{mart}_transform", last_load))
+                else:                                   # eet
+                    cur.execute(
+                        "SELECT etl_batch_id, finished_at FROM meta.pipeline_run "
+                        "WHERE dag_id = 'eet_transform' AND status = 'SUCCESS' "
+                        "  AND started_at >= %s "
+                        "  AND EXISTS (SELECT 1 FROM mart_eet.\"FactSensorReading\" "
+                        "              WHERE \"ReadingDateKey\" >= %s "
+                        "                AND \"ReadingDateKey\" < %s) "
+                        "ORDER BY finished_at DESC LIMIT 1",
+                        (info["generated_finished_at"], first_key, next_key))
                 row = cur.fetchone()
             if row:
                 print(f"wait_{mart}: {mart}_transform succeeded for {period} "
                       f"({row[0]} at {row[1]})")
                 return True
-            print(f"wait_{mart}: no successful {mart}_transform for {period} yet")
+            print(f"wait_{mart}: {period} loaded; no {mart}_transform has "
+                  f"finished on it yet")
             return False
 
         return _sensor

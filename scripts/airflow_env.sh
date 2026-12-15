@@ -16,17 +16,19 @@
 # because it redirected DUCKDB_DIR at an empty folder. The exports below now
 # match those defaults, so sourcing this file changes nothing but the Airflow
 # settings.
-export PIPELINE_HOME="$HOME/pipeline"
+export PIPELINE_HOME="${PIPELINE_HOME:-$HOME/pipeline}"
 export AIRFLOW_HOME="$HOME/airflow"
 export AIRFLOW__CORE__DAGS_FOLDER="$PIPELINE_HOME/dags"
 export AIRFLOW__CORE__LOAD_EXAMPLES=False
 export AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS="admin:admin"
 
 # Pipeline locations (identical to the in-code defaults) and the Postgres login.
-export DUCKDB_DIR="$PIPELINE_HOME/marts"
-export LANDING_DIR="$PIPELINE_HOME/landing"
-export ARCHIVE_DIR="$PIPELINE_HOME/archive"
-export STREAM_LANDING_DIR="$PIPELINE_HOME/data/stream_landing"
+# Each one can be overridden before sourcing (e.g. in ~/.bashrc) on a machine
+# that keeps its data outside the repo, such as DUCKDB_DIR=/mnt/c/IDA-data/marts.
+export DUCKDB_DIR="${DUCKDB_DIR:-$PIPELINE_HOME/marts}"
+export LANDING_DIR="${LANDING_DIR:-$PIPELINE_HOME/landing}"
+export ARCHIVE_DIR="${ARCHIVE_DIR:-$PIPELINE_HOME/archive}"
+export STREAM_LANDING_DIR="${STREAM_LANDING_DIR:-$PIPELINE_HOME/data/stream_landing}"
 
 # Credentials come from the environment, never from the repo: set IDA_PG_PASSWORD
 # in your shell (or ~/.bashrc, which is not tracked) before sourcing this file.
@@ -47,4 +49,8 @@ export PYTHONDONTWRITEBYTECODE=1
 
 # The project venv. (This used to point at ~/airflow-venv, which does not exist
 # on this machine, so the last line of the script always failed.)
-. "$HOME/ida-project/.venv/bin/activate"
+# Override with IDA_VENV (e.g. in ~/.bashrc) if your venv lives elsewhere; the
+# second default covers machines set up before Milestone 5 (~/airflow-venv).
+IDA_VENV="${IDA_VENV:-$HOME/ida-project/.venv}"
+[ -f "$IDA_VENV/bin/activate" ] || IDA_VENV="$HOME/airflow-venv"
+. "$IDA_VENV/bin/activate"

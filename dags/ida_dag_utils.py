@@ -11,11 +11,38 @@ can read (Airflow's own metadata DB on this install is SQLite).
   log_dag_run(...)       called by finish     -> meta.dag_run_log
   write_sla(...)         called by check_sla  -> meta.sla_log
   phase_for(dag_id)      the P1/P2/P3/P5 label for a dag_id
+  log_test_results(...)  called by data_tests -> meta.test_result_log
+  default_args_m5()      the shared retry / backoff / callback default_args
 
 Milestone 5 added the last four, plus the P3_EET and P5_AI branches that
 phase_for() was missing: the original mapped everything that was not ier to
 P1_SDI, so every EET failure was filed under Phase 1.
 """
+
+
+def default_args_m5(**overrides) -> dict:
+    """The Milestone 5 retry policy (decision D8), defined once.
+
+    Two retries with exponential backoff (1 min, then 2, capped at 10), a
+    45-minute execution timeout, and the three callbacks that make every task
+    attempt -- retries included -- visible in meta.task_event_log and every
+    failure visible in meta.pipeline_run. Used by ai_master, ai_transform,
+    ai_query and ai_storage_metrics.
+    """
+    from datetime import timedelta
+    args = {
+        "owner": "ida",
+        "retries": 2,
+        "retry_delay": timedelta(minutes=1),
+        "retry_exponential_backoff": True,
+        "max_retry_delay": timedelta(minutes=10),
+        "execution_timeout": timedelta(minutes=45),
+        "on_failure_callback": [pipeline_run_failure, log_task_event("FAILED")],
+        "on_retry_callback": log_task_event("UP_FOR_RETRY"),
+        "on_success_callback": log_task_event("SUCCESS"),
+    }
+    args.update(overrides)
+    return args
 
 
 def phase_for(dag_id) -> str:
@@ -153,6 +180,44 @@ def write_sla(rows) -> int:
             rows,
         )
     return len(rows)
+
+
+def log_test_results(mart: str, etl_batch_id: str, rows) -> int:
+    """Write one meta.test_result_log row per data test, so Grafana can show
+    "tests pass % per mart" (Milestone 5). Until now every transform only
+    printed its tests into the Airflow task log.
+
+    `rows` is an iterable of (test_id, test_name, status, detail), where status
+    is PASS / FAIL / INFO / WARN (a bool is accepted and mapped to PASS/FAIL).
+    Creates the table on first use from sql/postgres/19_meta_test_results.sql.
+    Observability only: it never raises, so it cannot fail a transform whose
+    tests passed.
+    """
+    try:
+        from pathlib import Path
+        import psycopg2
+        from psycopg2.extras import execute_values
+        norm = []
+        for test_id, name, status, detail in rows:
+            if isinstance(status, bool):
+                status = "PASS" if status else "FAIL"
+            norm.append((etl_batch_id, mart, test_id, str(name), str(status).upper(),
+                         None if detail is None else str(detail)[:2000]))
+        if not norm:
+            return 0
+        ddl = (Path(__file__).resolve().parents[1] / "sql" / "postgres"
+               / "19_meta_test_results.sql").read_text(encoding="utf-8")
+        with psycopg2.connect(_pg_dsn()) as conn, conn.cursor() as cur:
+            cur.execute(ddl)
+            execute_values(
+                cur,
+                "INSERT INTO meta.test_result_log "
+                "(etl_batch_id, mart, test_id, test_name, status, detail) VALUES %s",
+                norm)
+        return len(norm)
+    except Exception as e:                                   # noqa: BLE001
+        print(f"[log_test_results] could not write test_result_log: {e}")
+        return 0
 
 
 def pipeline_run_failure(context) -> None:

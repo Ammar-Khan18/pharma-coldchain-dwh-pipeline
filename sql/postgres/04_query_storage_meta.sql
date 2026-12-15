@@ -18,8 +18,12 @@ ALTER TABLE meta.query_log       ADD COLUMN IF NOT EXISTS query_name TEXT;
 ALTER TABLE meta.storage_snapshot ADD COLUMN IF NOT EXISTS distinct_year_months INTEGER;
 
 -- Allow layer = 'meta' as well (the original CHECK only permits ods/mart/duckdb).
+-- Milestone 5: 'parquet' is included too. sdi_query re-applies this file on
+-- every run, and 11_query_storage_ier.sql had since added 'parquet' (IER and
+-- EET write parquet rows) -- re-creating the narrower CHECK then failed with
+-- "storage_snapshot_layer_chk is violated by some row" and broke sdi_query.
 ALTER TABLE meta.storage_snapshot DROP CONSTRAINT IF EXISTS storage_snapshot_layer_check;
 ALTER TABLE meta.storage_snapshot DROP CONSTRAINT IF EXISTS storage_snapshot_layer_chk;
 ALTER TABLE meta.storage_snapshot
     ADD CONSTRAINT storage_snapshot_layer_chk
-    CHECK (layer IN ('ods', 'meta', 'mart', 'duckdb'));
+    CHECK (layer IN ('ods', 'meta', 'mart', 'duckdb', 'parquet'));

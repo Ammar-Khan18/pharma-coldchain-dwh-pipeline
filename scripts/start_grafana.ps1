@@ -86,8 +86,13 @@ foreach ($d in $env:GF_PATHS_DATA, $env:GF_PATHS_LOGS, $env:GF_PATHS_PLUGINS,
     New-Item -ItemType Directory -Force $d | Out-Null
 }
 
-# datasource: same file as the Linux install
-Copy-Item (Join-Path $repo 'bi\grafana\provisioning\datasources\*.yaml') "$prov\datasources" -Force
+# datasource: same file as the Linux install, but with 127.0.0.1 instead of localhost.
+# On Windows "localhost" resolves to ::1 first; WSL often forwards only IPv4, so Grafana
+# gets "connection refused" on ::1 and does not fall back -> every panel says "No data".
+Get-ChildItem (Join-Path $repo 'bi\grafana\provisioning\datasources\*.yaml') | ForEach-Object {
+    (Get-Content $_.FullName -Raw) -replace 'localhost:5432', '127.0.0.1:5432' |
+        Set-Content -Encoding ascii (Join-Path "$prov\datasources" $_.Name)
+}
 
 # dashboards: file provider pointing at the repo folder
 $dash = (Join-Path $repo 'bi\grafana\dashboards') -replace '\\', '/'

@@ -1,0 +1,1094 @@
+{
+  "uid": "ai-observability",
+  "title": "AI - Unified Pipeline Observability",
+  "description": "Milestone 5: one screen for generation, batch and stream ingest, four transforms, the AI constellation, query layer, storage, DQ, failures and SLA. Every panel reads meta.* or mart_*.* only (bi_reader).",
+  "tags": [
+    "ai",
+    "phase4",
+    "observability"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "editable": true,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "5s",
+      "10s",
+      "30s",
+      "1m",
+      "5m"
+    ]
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "mart",
+        "label": "mart",
+        "type": "custom",
+        "query": "sdi,ier,eet,ai",
+        "multi": true,
+        "includeAll": true,
+        "allValue": "'sdi','ier','eet','ai'",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": []
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "IDA dashboards",
+      "type": "dashboards",
+      "tags": [],
+      "asDropdown": true,
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Pipeline health",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Traffic lights per layer",
+      "description": "Latest run of each layer. Generation: last generator file had rows and no bad rows. Batch: last file load. Stream: a micro-batch in the last 15 min (else idle). Transforms/query: last meta.pipeline_run. Publish: AI-T12 parity of ai vs mart_ai.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 24,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT\n  (SELECT CASE WHEN rows_generated > 0 AND coalesce(bad_rows, 0) = 0 THEN 2\n               WHEN rows_generated > 0 THEN 1 ELSE 0 END\n     FROM meta.generation_log ORDER BY created_at DESC LIMIT 1)        AS \"Generation\",\n  (SELECT CASE status WHEN 'SUCCESS' THEN 2 WHEN 'RUNNING' THEN 1 ELSE 0 END\n     FROM meta.batch_log ORDER BY started_at DESC LIMIT 1)             AS \"Batch ingest\",\n  (SELECT CASE WHEN window_end > now() - interval '15 minutes' THEN 2 ELSE 1 END\n     FROM meta.stream_log ORDER BY window_end DESC LIMIT 1)            AS \"Stream ingest\",\n  (SELECT CASE status WHEN 'SUCCESS' THEN 2 WHEN 'RUNNING' THEN 1 ELSE 0 END FROM meta.pipeline_run WHERE dag_id LIKE 'sdi_transform' ORDER BY started_at DESC LIMIT 1)                                          AS \"SDI transform\",\n  (SELECT CASE status WHEN 'SUCCESS' THEN 2 WHEN 'RUNNING' THEN 1 ELSE 0 END FROM meta.pipeline_run WHERE dag_id LIKE 'ier_transform' ORDER BY started_at DESC LIMIT 1)                                          AS \"IER transform\",\n  (SELECT CASE status WHEN 'SUCCESS' THEN 2 WHEN 'RUNNING' THEN 1 ELSE 0 END FROM meta.pipeline_run WHERE dag_id LIKE 'eet_transform' ORDER BY started_at DESC LIMIT 1)                                          AS \"EET transform\",\n  (SELECT CASE status WHEN 'SUCCESS' THEN 2 WHEN 'RUNNING' THEN 1 ELSE 0 END FROM meta.pipeline_run WHERE dag_id LIKE 'ai_transform' ORDER BY started_at DESC LIMIT 1)                                           AS \"AI transform\",\n  (SELECT CASE status WHEN 'SUCCESS' THEN 2 WHEN 'RUNNING' THEN 1 ELSE 0 END FROM meta.pipeline_run WHERE dag_id LIKE '%\\_query' ORDER BY started_at DESC LIMIT 1)                                              AS \"Query\",\n  (SELECT CASE status WHEN 'PASS' THEN 2 ELSE 0 END\n     FROM meta.test_result_log WHERE test_id = 'AI-T12'\n     ORDER BY logged_at DESC LIMIT 1)                                  AS \"Publish (ai = mart_ai)\""
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "center",
+        "orientation": "vertical"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "2": {
+                  "text": "OK",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "WARN / IDLE",
+                  "color": "yellow",
+                  "index": 1
+                },
+                "0": {
+                  "text": "FAIL",
+                  "color": "red",
+                  "index": 2
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "NO DATA",
+                  "color": "#808080",
+                  "index": 3
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              },
+              {
+                "color": "green",
+                "value": 2
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Latest DAG runs (meta.pipeline_run)",
+      "description": "Airflow's metadata DB is SQLite, which Grafana cannot read, so every DAG writes its own run row to meta.pipeline_run (and the M5 DAGs also to meta.dag_run_log).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 14,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT dag_id AS \"DAG\", split_part(dag_id, '_', 1) AS \"mart\", status AS \"state\",\n       refresh_label AS \"label\", started_at AS \"started\",\n       round(extract(epoch FROM (coalesce(finished_at, now()) - started_at))::numeric, 1) AS \"duration s\",\n       left(notes, 80) AS \"notes\"\nFROM meta.pipeline_run\nWHERE split_part(dag_id, '_', 1) IN ($mart)\nORDER BY started_at DESC LIMIT 25"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "state"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "SUCCESS": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "FAILED": {
+                        "color": "red",
+                        "index": 1
+                      },
+                      "RUNNING": {
+                        "color": "yellow",
+                        "index": 2
+                      },
+                      "PASS": {
+                        "color": "green",
+                        "index": 3
+                      },
+                      "FAIL": {
+                        "color": "red",
+                        "index": 4
+                      },
+                      "INFO": {
+                        "color": "blue",
+                        "index": 5
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Data freshness per mart",
+      "description": "'data as of' = latest business date in the published mart. For ai the 'last source load' is the newest upstream transform it integrates.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 5,
+        "w": 10,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT 'sdi' AS \"mart\",\n       to_date((SELECT max(\"DateKey\") FROM mart.\"FactPharmacySales\")::text, 'YYYYMMDD') AS \"data as of\",\n       (SELECT max(finished_at) FROM meta.batch_log WHERE dag_id = 'sdi_ingest') AS \"last source load\",\n       (SELECT max(finished_at) FROM meta.pipeline_run WHERE dag_id = 'sdi_transform' AND status = 'SUCCESS') AS \"last transform\"\nUNION ALL\nSELECT 'ier',\n       to_date((SELECT max(\"SnapshotDateKey\") FROM mart_ier.\"FactInventorySnapshot\")::text, 'YYYYMMDD'),\n       (SELECT max(finished_at) FROM meta.batch_log WHERE dag_id = 'ier_ingest'),\n       (SELECT max(finished_at) FROM meta.pipeline_run WHERE dag_id = 'ier_transform' AND status = 'SUCCESS')\nUNION ALL\nSELECT 'eet',\n       to_date((SELECT max(\"ReadingDateKey\") FROM mart_eet.\"FactSensorReading\")::text, 'YYYYMMDD'),\n       (SELECT max(window_end) FROM meta.stream_log),\n       (SELECT max(finished_at) FROM meta.pipeline_run WHERE dag_id = 'eet_transform' AND status = 'SUCCESS')\nUNION ALL\nSELECT 'ai',\n       to_date((SELECT max(\"DateKey\") FROM mart_ai.agg_360_medicine_status)::text, 'YYYYMMDD'),\n       (SELECT max(finished_at) FROM meta.pipeline_run WHERE dag_id IN ('sdi_transform','ier_transform','eet_transform') AND status = 'SUCCESS'),\n       (SELECT max(finished_at) FROM meta.pipeline_run WHERE dag_id = 'ai_transform' AND status = 'SUCCESS')"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "row",
+      "title": "Generation and ingestion",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Generator throughput per thread (meta.generation_log)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT created_at AS \"logged\", mart, period, coalesce(thread, split_part(source_file, '__', 1)) AS \"thread / source\",\n       rows_generated AS \"rows\", bad_rows AS \"bad\", wall_sec AS \"wall s\", rows_per_sec AS \"rows/s\"\nFROM meta.generation_log\nORDER BY created_at DESC LIMIT 20"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Batch ingest: duration, rows, state (meta.batch_log)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 15,
+        "w": 9,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT finished_at AS \"finished\", split_part(dag_id, '_', 1) AS \"mart\", source_file AS \"file\",\n       rows_loaded AS \"rows\", rows_rejected AS \"rejected\",\n       round(duration_sec, 2) AS \"dur s\", status AS \"state\"\nFROM meta.batch_log\nORDER BY started_at DESC LIMIT 20"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "state"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "SUCCESS": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "FAILED": {
+                        "color": "red",
+                        "index": 1
+                      },
+                      "RUNNING": {
+                        "color": "yellow",
+                        "index": 2
+                      },
+                      "PASS": {
+                        "color": "green",
+                        "index": 3
+                      },
+                      "FAIL": {
+                        "color": "red",
+                        "index": 4
+                      },
+                      "INFO": {
+                        "color": "blue",
+                        "index": 5
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Batch success %",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 17,
+        "y": 15,
+        "w": 7,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT round(100.0 * count(*) FILTER (WHERE status = 'SUCCESS') / nullif(count(*), 0), 1) AS \"batch success %\",\n       sum(rows_loaded) AS \"rows loaded (all files)\"\nFROM meta.batch_log"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 95
+              },
+              {
+                "color": "green",
+                "value": 99.9
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "Stream ingest, last 24 h of activity (meta.stream_log)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 17,
+        "y": 18,
+        "w": 7,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT round(avg(throughput_eps), 1) AS \"avg events/s\",\n       round(avg(avg_latency_sec), 2) AS \"avg latency s\",\n       round(max(p95_latency_sec), 2) AS \"p95 latency s (max)\",\n       sum(events_dropped) AS \"malformed dropped\"\nFROM meta.stream_log\nWHERE window_end > (SELECT max(window_end) FROM meta.stream_log) - interval '24 hours'"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "orientation": "horizontal"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Stream throughput and latency",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT window_end AS time, throughput_eps AS \"events/s\",\n       avg_latency_sec AS \"avg latency s\", p95_latency_sec AS \"p95 latency s\",\n       events_dropped AS \"malformed\"\nFROM meta.stream_log\nWHERE $__timeFilter(window_end)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "pointSize": 4,
+            "showPoints": "always"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*latency.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "Query layer",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 12,
+      "type": "barchart",
+      "title": "AI benchmark: naive vs drill-across vs agg (median ms, latest run)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT split_part(widget, ' ', 1) AS \"question\",\n       max(duration_ms) FILTER (WHERE variant = 'naive')        AS \"naive\",\n       max(duration_ms) FILTER (WHERE variant = 'drill_across') AS \"drill_across\",\n       max(duration_ms) FILTER (WHERE variant = 'agg' AND query_name NOT LIKE '%refresh') AS \"agg\"\nFROM meta.query_log\nWHERE mart = 'ai' AND etl_batch_id = (SELECT etl_batch_id FROM meta.query_log WHERE mart = 'ai' AND variant = 'naive' ORDER BY executed_at DESC LIMIT 1) AND variant IN ('naive', 'drill_across', 'agg')\nGROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "options": {
+        "orientation": "vertical",
+        "xField": "question",
+        "showValue": "auto",
+        "groupWidth": 0.7,
+        "barWidth": 0.9,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Fan-out error of the naive multi-fact join",
+      "description": "Same question, same rows, wrong totals: the naive join repeats each fact row once per matching row of the other fact. Drill-across and agg are proven identical before timing.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT replace(test_id, 'AI-Q-FANOUT-', '') AS \"question\", detail AS \"naive vs correct (fan-out error)\"\nFROM meta.test_result_log\nWHERE test_id LIKE 'AI-Q-FANOUT-%'\n  AND etl_batch_id = (SELECT etl_batch_id FROM meta.test_result_log\n                      WHERE test_id LIKE 'AI-Q-FANOUT-%' ORDER BY logged_at DESC LIMIT 1)\nORDER BY 1"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 14,
+      "type": "table",
+      "title": "Query performance per mart (all logged runs)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 37,
+        "w": 12,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT mart, count(*) AS \"queries\",\n       round(avg(duration_ms), 1) AS \"avg ms\",\n       round(percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)::numeric, 1) AS \"p95 ms\",\n       count(*) FILTER (WHERE status = 'FAILED') AS \"failed\"\nFROM meta.query_log\nWHERE mart IN ($mart)\nGROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 15,
+      "type": "row",
+      "title": "Storage, data quality, failures, SLA",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 16,
+      "type": "bargauge",
+      "title": "Storage by schema / store (MB, latest census)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 42,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT CASE WHEN table_name = '(schema total)' THEN 'pg ' || source_domain\n            WHEN layer = 'parquet' THEN 'parquet ai (360 fact)'\n            ELSE 'duckdb file' END AS \"store\",\n       round(size_mb, 1) AS \"MB\"\nFROM meta.storage_snapshot\nWHERE mart = 'ai'\n  AND snapshot_at = (SELECT max(snapshot_at) FROM meta.storage_snapshot WHERE mart = 'ai')\n  AND (table_name = '(schema total)' OR layer = 'parquet' OR table_name = '(sdi_mart.duckdb file)')\nORDER BY 2 DESC"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": true,
+          "calcs": [],
+          "fields": "/^MB$/"
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decmbytes",
+          "min": 0,
+          "color": {
+            "mode": "continuous-BlYlRd"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 17,
+      "type": "bargauge",
+      "title": "Data-quality pass % per mart",
+      "description": "sdi/ier: rows passing the ingest DQ rules (meta.dq_log). eet: stream events accepted (meta.stream_log). ai: transform data tests passed, latest ai_transform run (meta.test_result_log).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 42,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "WITH dq AS (\n    SELECT CASE WHEN source_file ~ '^0[234]_' THEN 'ier' ELSE 'sdi' END AS mart,\n           100.0 * (1 - sum(rows_failed)::numeric / nullif(sum(rows_checked), 0)) AS pct\n    FROM meta.dq_log GROUP BY 1\n    UNION ALL\n    SELECT 'eet', 100.0 * sum(events_inserted)::numeric / nullif(sum(events_received), 0)\n    FROM meta.stream_log\n    UNION ALL\n    SELECT 'ai', 100.0 * count(*) FILTER (WHERE status = 'PASS')\n                 / nullif(count(*) FILTER (WHERE status IN ('PASS', 'FAIL')), 0)\n    FROM meta.test_result_log\n    WHERE mart = 'ai'\n      AND etl_batch_id = (SELECT etl_batch_id FROM meta.test_result_log\n                          WHERE mart = 'ai' AND etl_batch_id LIKE 'ait\\_%'\n                          ORDER BY logged_at DESC LIMIT 1)\n)\nSELECT mart, round(pct, 2) AS \"pass %\" FROM dq WHERE mart IN ($mart) ORDER BY 1"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": true,
+          "calcs": [],
+          "fields": "/^pass %$/"
+        },
+        "orientation": "horizontal",
+        "displayMode": "lcd",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 90,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 97
+              },
+              {
+                "color": "green",
+                "value": 99
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 18,
+      "type": "table",
+      "title": "Retries and failures",
+      "description": "Retries/failed tasks: meta.task_event_log (M5 DAGs log every attempt). Failed runs: meta.pipeline_run (all DAGs).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 42,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "WITH t AS (\n    SELECT dag_id,\n           count(*) FILTER (WHERE state = 'UP_FOR_RETRY') AS retries,\n           count(*) FILTER (WHERE state = 'FAILED')       AS failed_tasks\n    FROM meta.task_event_log GROUP BY 1\n), r AS (\n    SELECT dag_id,\n           count(*) FILTER (WHERE status = 'FAILED') AS failed_runs,\n           max(started_at) FILTER (WHERE status = 'FAILED') AS last_failure\n    FROM meta.pipeline_run GROUP BY 1\n)\nSELECT coalesce(t.dag_id, r.dag_id) AS \"DAG\",\n       coalesce(retries, 0) AS \"task retries\", coalesce(failed_tasks, 0) AS \"failed tasks\",\n       coalesce(failed_runs, 0) AS \"failed runs\", last_failure AS \"last failure\"\nFROM t FULL JOIN r USING (dag_id)\nWHERE split_part(coalesce(t.dag_id, r.dag_id), '_', 1) IN ($mart)\nORDER BY 4 DESC, 2 DESC, 1"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 19,
+      "type": "stat",
+      "title": "SLA misses (meta.sla_log)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 51,
+        "w": 6,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) FILTER (WHERE breached) AS \"SLA misses\", count(*) AS \"SLA checks\"\nFROM meta.sla_log"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SLA checks"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 20,
+      "type": "table",
+      "title": "SLA checks (newest first)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ida_postgres"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 51,
+        "w": 10,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ida_postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT checked_at AS \"checked\", scope, target, mart, period,\n       round(threshold_sec) AS \"threshold s\", round(actual_sec) AS \"actual s\",\n       CASE WHEN breached THEN 'FAIL' ELSE 'PASS' END AS \"state\", notes\nFROM meta.sla_log ORDER BY checked_at DESC LIMIT 15"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "state"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "SUCCESS": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "FAILED": {
+                        "color": "red",
+                        "index": 1
+                      },
+                      "RUNNING": {
+                        "color": "yellow",
+                        "index": 2
+                      },
+                      "PASS": {
+                        "color": "green",
+                        "index": 3
+                      },
+                      "FAIL": {
+                        "color": "red",
+                        "index": 4
+                      },
+                      "INFO": {
+                        "color": "blue",
+                        "index": 5
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 21,
+      "type": "text",
+      "title": "Drill down",
+      "gridPos": {
+        "x": 16,
+        "y": 51,
+        "w": 8,
+        "h": 6
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**Per-mart dashboards**\n\n- [SDI Batch Ingestion](/d/sdi-batch-ingestion)\n- [SDI Data Quality](/d/sdi-data-quality)\n- [SDI Query Performance](/d/sdi-query-performance)\n- [SDI Storage](/d/sdi-storage)\n- [IER Batch Ingestion](/d/ier-batch-ingestion)\n- [IER Data Quality](/d/ier-data-quality)\n- [IER Inventory Operations](/d/ier-inventory-ops)\n- [IER Query Performance](/d/ier-query-performance)\n- [IER Storage](/d/ier-storage)\n- [EET Streaming Ingestion](/d/eet-streaming)\n- [EET Cold-Chain Excursions](/d/eet-cold-chain)"
+      }
+    }
+  ]
+}

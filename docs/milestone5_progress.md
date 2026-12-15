@@ -411,3 +411,78 @@ carries exactly one flag from the configured list.
 | M19 | `Parser Error: syntax error at or near "||"` on a perfectly ordinary string concatenation — the column was aliased `asof`, and **`ASOF` is a DuckDB keyword** (ASOF JOIN). The same family as the known `days` / `pairs` trap, but the error message points at the wrong token entirely. | Renamed to `as_of_key`; `days` → `n_days`. |
 | M20 | `Binder Error: GROUP BY term out of range - should be between 1 and 1` from `SELECT 1 FROM t GROUP BY 1, 2, 3`. The ordinals index the SELECT list, not the table. | Named the columns explicitly in the `GROUP BY`. |
 | M21 | `serving/publish_mart.py` copies `BASE TABLE`s only, so `ai.v_recall_episode_summary` and `ai.v_thresholds_in_force` would never have reached Power BI. | Materialised both as tables (`ai.recall_episode_summary`, `ai.thresholds_in_force`) alongside their views. |
+
+---
+
+## 2026-12-16 — Phase 3 continued (Sumaiya's machine): transform DAG, query layer, storage census
+
+### Environment brought up to Ammar's baseline
+
+* Local M4 edits stashed (`stash@{0}`), fast-forwarded to `51ee186`.
+* Ammar's `ida_staging` dump restored with `pg_restore -j 4` (29 s) and his
+  `sdi_mart.duckdb` copied into `/mnt/c/IDA-data/marts`; pre-restore backups of
+  both kept in `/mnt/c/IDA-data/backups/`. Every ODS / mart / ier / eet count
+  matches the post-Phase-2 baseline; sdi==mart, ier==mart_ier, eet==mart_eet.
+* `scripts/airflow_env.sh` made portable: every path is `${VAR:-default}` and the
+  venv falls back from `~/ida-project/.venv` to `~/airflow-venv`. The machine-
+  specific values live in `~/.bashrc` (above the interactive guard, so
+  `wsl bash script.sh` sees them too) — nothing machine-specific in the repo.
+* `scripts/start_grafana.ps1`: the datasource is rewritten to `127.0.0.1:5432`
+  on copy (`localhost` resolves to `::1` first on Windows and WSL's Postgres is
+  IPv4-only).
+
+### Built
+
+| File | What |
+|---|---|
+| `dags/ai_transform.py` | 25 tasks, `schedule=None`, `default_args_m5()`, every DuckDB task in `duckdb_writer`. Runs `sql/ai/` in dependency order, logs AI-T1…T16 to `meta.test_result_log`, exports 41 monthly Parquet partitions, publishes 25 tables to `mart_ai`, then checks `ai == mart_ai` (AI-T12) and `sdi/ier/eet == mart/mart_ier/mart_eet` (AI-T13, 51 tables). |
+| `dags/ida_dag_utils.py` | `default_args_m5()` (retries 2, exponential backoff to 10 min, task-event callbacks on success/retry/failure) and `log_test_results()`. |
+| `sql/postgres/19_meta_test_results.sql` | `meta.test_result_log` — tests pass % per mart, for Grafana. |
+| `sql/queries/ai_q{1..5}_*_{naive,drill_across,agg}.sql` | 15 benchmark queries. |
+| `query/ai_query_runner.py` | verify (drill_across == agg), fan-out report, cross-mart check, 3-variant benchmark (warm-up + median of 3), table-vs-Parquet, refresh simulation, injected failure. |
+| `dags/ai_query.py` | the runner as a DAG; results also logged to `test_result_log` (`AI-Q-MATCH-*`, `AI-Q-FANOUT-*` as INFO, `AI-Q-CROSS-*`). |
+| `dags/ai_storage_metrics.py` | `ai.*`, `mart_ai.*`, the DuckDB file, the Parquet partitions, and a `(schema total)` row per Postgres schema, all `mart='ai'`. |
+
+### Measured (`airflow dags test`, as-of 2026-05-31)
+
+* `ai_transform` 93 s, 16/16 tests PASS. `ai_query` 26 s. `ai_storage_metrics` 23 s.
+* **Fan-out error of the naive join** (the headline of the benchmark):
+
+  | Q | measure | naive | correct | error |
+  |---|---|---:|---:|---:|
+  | q1 | units sold, May 2026 | 231,468 | 16,080 | +1,340 % (14.4×) |
+  | q2 | on-hand, 31 May | 1,295,768 | 739,021 | +75 % (1.75×) |
+  | q3 | excursion episodes | 356,190 | 269 | 1,324× |
+  | q4 | near-expiry 90 d packs | 28,371 | 1,205 | 23.5× |
+  | q5 | shipment lines, May | 60 | 24 | 2.5× |
+
+  Row counts are identical in every case — the naive answer *looks* right.
+* Median ms naive / drill_across / agg: q1 30.4/13.8/4.6, q2 13.2/6.7/3.3,
+  q3 60.6/6.3/3.8, q4 19.7/5.4/1.5, q5 6.9/6.5/4.4.
+* Table vs Parquet, one month of `FactInventoryPosition360`: 8.1 ms vs 34.5 ms —
+  Parquet **4.2× slower**, results identical (M3 measured 3.6×).
+* Cross-mart: drill-across sales 16,080 = sdi; on-hand 739,021 = ier;
+  readings 161 = eet.
+* Storage: `mart_ai` 344 MB in Postgres, of which `FactInventoryPosition360` is
+  302 MB and `Spine360` 27 MB; Parquet copy of the 360 fact 15.4 MB; DuckDB file
+  481 MB.
+
+### Deviation from the workbook (Query.Layer §3)
+
+The workbook frames the five questions slightly differently (q1 days of cover,
+q2 overstock value, q3 expiry vs velocity, q4 cold-chain-affected stock value,
+q5 demand vs supply vs closing). The built set covers the same ground —
+supply/demand, stock position, cold chain, expiry, plus OTIF — and every
+drill_across/agg pair was proven identical before it was benchmarked. Timing
+method, logging and correctness rules follow §4 exactly.
+
+### Problems and fixes
+
+| # | Problem | Fix |
+|---|---|---|
+| M22 | `ai_master`'s sensors waited for a transform with `refresh_label = <period>`, but sdi/ier/eet transforms always log `'transform'` — the sensors could never pass. | Rewritten period-aware: wait until every generated file name is in `meta.batch_log` (SUCCESS, after the generator started), then for a transform SUCCESS that started after the last load; for EET, a transform after the generator finished AND `mart_eet` holds readings for the period. |
+| M23 | `ThreadResult.source_file` for T01/T05/T06 is the stem only, so the sensor had no file name to match. | File names built as `<source>__gen_<period>.csv`. |
+| M24 | `sdi_query.start_run` failed: it re-applies `04_query_storage_meta.sql`, whose layer CHECK did not include `'parquet'`, which IER/EET rows already used. | `04` widened to the same list as `11`. |
+| M25 | `ai_transform.finish` with `trigger_rule="all_done"` would have marked a failed run SUCCESS. | Default trigger rule; failures are recorded by the failure callback. |
+| M26 | q3 drill_across 218 rows vs agg 142. Only **269 of 793** excursions resolve to a durable medicine, and the 360 fact only holds resolved ones. | `DurableMedicineKey > 0` in the drill-across query; the coverage gap is a finding (same root as AI-T5's 57.6 %). |
+| M27 | `Spine360` (540,225 rows, 27 MB) is published to `mart_ai` although no BI view reads it. | Left as is for STOP 2; candidate to exclude from publish. |
