@@ -18,7 +18,19 @@ marts/partitions/
 
 # Milestone 2 BI report (PDF + dashboard screenshots). Built locally; the
 # deliverable gets copied to a deliverables folder when it is handed in.
-/docs/
+# NOTE: this is /docs/** and not /docs/, because git never descends into an
+# excluded DIRECTORY -- a "!" rule under /docs/ would be ignored. Matching the
+# contents instead lets the exceptions below work.
+/docs/**
+
+# Milestone 5 (AI constellation): tracked normally, no `git add -f` needed.
+# The design and the handoff reference these by path, so they have to be in the
+# repo for anyone reading Milestone-5-Deliverables/.
+!/docs/milestone5_discovery.md
+!/docs/milestone5_progress.md
+!/docs/ai_design.md
+!/docs/ai_constellation.mmd
+!/docs/ai_master_dag.mmd
 
 # Portable Grafana install (downloaded per-machine, ~200 MB) and its runtime
 # data. Dashboards and provisioning under bi/grafana/ stay tracked.

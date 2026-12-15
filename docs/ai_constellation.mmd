@@ -1,0 +1,164 @@
+%% Milestone 5 — the Enterprise Fact Constellation (AI / All-Integrated)
+%% Every fact of SDI + IER + EET around the shared conformed dimensions,
+%% plus the three integrated facts and the recall bridge built in schema `ai`.
+%% Render:  mmdc -i docs/ai_constellation.mmd -o docs/ai_constellation.png -w 2400
+erDiagram
+    %% ---------------- conformed dimensions (the bus) ----------------
+    DimDate              ||--o{ FactPharmacySales          : "SalesDate"
+    DimDate              ||--o{ FactHospitalDemand         : "DemandMonth"
+    DimDate              ||--o{ FactManufacturingBatch     : "Order/Planned/Actual/Release/Expiry"
+    DimDate              ||--o{ FactShipmentLine           : "Dispatch/Promised/Actual/Stocked"
+    DimDate              ||--o{ FactInventoryReceipt       : "Receipt/Expiry"
+    DimDate              ||--o{ FactInventorySnapshot      : "Snapshot/Expiry"
+    DimDate              ||--o{ FactSensorReading          : "ReadingDate"
+    DimDate              ||--o{ FactThermalExposureHourly  : "Date"
+    DimDate              ||--o{ FactExcursion              : "EpisodeStart/EpisodeEnd"
+    DimDate              ||--o{ FactLotMonitoring          : "Date"
+    DimDate              ||--o{ FactInventoryPosition360   : "SnapshotDate"
+    DimDate              ||--o{ FactMedicineMonth360       : "MonthEndDate"
+    DimDate              ||--o{ FactBatchLifecycle         : "8 role-playing milestones"
+
+    DimMedicineDurable   ||--o{ FactInventoryPosition360   : "durable medicine"
+    DimMedicineDurable   ||--o{ FactMedicineMonth360       : "durable medicine"
+    DimMedicineDurable   ||--o{ FactBatchLifecycle         : "durable medicine"
+    DimMedicineDurable   ||--|| DimMedicine                : "one durable row per MedicineID"
+
+    DimMedicine          ||--o{ FactPharmacySales          : "SCD2 version"
+    DimMedicine          ||--o{ FactHospitalDemand         : "SCD2 version"
+    DimMedicine          ||--o{ FactManufacturingBatch     : "SCD2 version"
+    DimMedicine          ||--o{ FactShipmentLine           : "SCD2 version"
+    DimMedicine          ||--o{ FactInventoryReceipt       : "SCD2 version"
+    DimMedicine          ||--o{ FactInventorySnapshot      : "SCD2 version"
+    DimMedicine          ||--o{ FactSensorReading          : "SCD2 version"
+
+    DimWarehouse         ||--o{ FactShipmentLine           : "destination"
+    DimWarehouse         ||--o{ FactInventoryReceipt       : "warehouse"
+    DimWarehouse         ||--o{ FactInventorySnapshot      : "warehouse"
+    DimWarehouse         ||--o{ FactSensorReading          : "warehouse"
+    DimWarehouse         ||--o{ FactThermalExposureHourly  : "warehouse"
+    DimWarehouse         ||--o{ FactExcursion              : "warehouse (ADDED in M5)"
+    DimWarehouse         ||--o{ FactLotMonitoring          : "warehouse"
+    DimWarehouse         ||--o{ FactInventoryPosition360   : "warehouse"
+    DimWarehouse         ||--o{ FactBatchLifecycle         : "first storing warehouse"
+    DimWarehouse         ||--o{ FactPharmacySales          : "SourceWarehouse (ADDED in M5)"
+    DimWarehouse         }o--|| DimLocation                : "is located in"
+
+    DimLocation          ||--o{ DimPharmacy                : "city/state"
+    DimLocation          ||--o{ DimHospital                : "city/state"
+    DimPharmacy          ||--o{ FactPharmacySales          : "pharmacy"
+    DimHospital          ||--o{ FactHospitalDemand         : "hospital"
+
+    DimBatch             ||--o{ FactManufacturingBatch     : "batch"
+    DimBatch             ||--o{ FactShipmentLine           : "batch"
+    DimBatch             ||--o{ FactInventoryReceipt       : "batch"
+    DimBatch             ||--o{ FactInventorySnapshot      : "batch"
+    DimBatch             ||--o{ FactExcursion              : "batch"
+    DimBatch             ||--|| FactBatchLifecycle         : "one row per batch"
+    DimBatch             ||--o{ BridgeRecallImpact         : "recalled batch"
+
+    DimPlant             ||--o{ FactManufacturingBatch     : "plant"
+    DimPlant             ||--o{ FactShipmentLine           : "origin plant"
+    DimCarrier           ||--o{ FactShipmentLine           : "carrier"
+    DimCarrier           ||--o{ FactSensorReading          : "carrier"
+    DimStorageZone       ||--o{ FactInventorySnapshot      : "zone (IER, 84 members)"
+    DimZone              ||--o{ FactSensorReading          : "zone (EET, 24 members)"
+    DimDevice            ||--o{ FactSensorReading          : "device"
+    DimVehicle           ||--o{ FactSensorReading          : "vehicle"
+    DimTime              ||--o{ FactSensorReading          : "ReadingTime"
+
+    %% ---------------- the three integrated facts ----------------
+    FactInventoryPosition360 {
+        int  SnapshotDateKey        FK
+        int  DurableMedicineKey     FK
+        int  WarehouseKey           FK
+        int  MedicineKey            FK "current version, for PIT attributes"
+        int  UnitsSold                  "demand - additive"
+        numeric NetSalesUSD             "demand - additive"
+        numeric HospitalConsumedAlloc   "demand - additive (allocated)"
+        numeric HospitalDispensedAlloc  "demand - additive (allocated)"
+        numeric UnfulfilledDemandAlloc  "demand - additive (allocated)"
+        int  BatchesReleased            "supply - additive"
+        int  QtyShippedPacks            "supply - additive"
+        int  QtyInTransitPacks          "supply - semi-additive"
+        int  QtyReceivedPacks           "supply - additive"
+        int  OnHandPacks                "stock - semi-additive"
+        int  AvailablePacks             "stock - semi-additive"
+        int  QuarantinedPacks           "stock - semi-additive"
+        int  ColdChainFlaggedPacks      "stock - semi-additive"
+        int  AvailableForDecisionPacks  "stock - semi-additive"
+        int  NearExpiry30Packs          "stock - semi-additive"
+        int  NearExpiry60Packs          "stock - semi-additive"
+        int  NearExpiry90Packs          "stock - semi-additive"
+        numeric ValueAtRiskUSD          "stock - semi-additive"
+        int  ExpiredPacks               "stock - additive"
+        int  ReadingsCount              "cold chain - additive"
+        numeric MinutesOutOfRange       "cold chain - additive"
+        int  ExcursionCount             "cold chain - additive"
+        int  LotsAtRisk                 "cold chain - semi-additive"
+        int  QuarantineCandidateLots    "cold chain - semi-additive"
+        numeric AvgDailyDemand30        "derived - non-additive"
+        numeric DaysOfCover             "derived - non-additive"
+        numeric SafetyStockPacks        "derived - non-additive"
+        numeric ReorderPointPacks       "derived - non-additive"
+        date ProjectedStockoutDate      "derived - non-additive"
+        int  ExpiryWasteRiskPacks       "derived - semi-additive"
+        varchar ActionFlag              "derived - non-additive"
+        varchar ActionReason            "derived - non-additive"
+        int  SuggestedReorderPacks      "derived - non-additive"
+    }
+    FactMedicineMonth360 {
+        int  MonthKey               FK "DimDate, month end"
+        int  DurableMedicineKey     FK
+        int  WarehouseKey           FK "-1 = national (06 measures)"
+        int  UnitsSold                  "additive"
+        numeric NetSalesUSD             "additive"
+        numeric GrossMarginUSD          "additive"
+        int  HospitalForecastPacks      "additive, unallocated"
+        int  HospitalConsumedPacks      "additive, unallocated"
+        numeric ForecastAccuracyPct     "non-additive"
+        numeric ServiceLevelPct         "non-additive"
+        int  BatchesReleased            "additive"
+        int  PacksShipped               "additive"
+        numeric OTIFPct                 "non-additive"
+        numeric FreightCostPerUnitUSD   "non-additive"
+        numeric MKT_C                   "non-additive"
+        int  ClosingStockPacks          "semi-additive"
+        numeric SupplyDemandRatio       "non-additive, coherence indicator"
+    }
+    FactBatchLifecycle {
+        int  BatchKey               PK "accumulating snapshot, 1 row per batch"
+        int  DurableMedicineKey     FK
+        int  PlantKey               FK
+        int  FirstWarehouseKey      FK
+        int  ManufacturedDateKey    FK
+        int  ReleasedDateKey        FK
+        int  FirstShippedDateKey    FK
+        int  FirstReceivedDateKey   FK
+        int  FirstStoredDateKey     FK
+        int  FirstExcursionDateKey  FK
+        int  DepletedDateKey        FK
+        int  ExpiryDateKey          FK
+        int  DaysReleaseToShip           "lag - additive"
+        int  DaysShipToReceive           "lag - additive"
+        int  DaysReceiveToStore          "lag - additive"
+        int  DaysStoreToDeplete          "lag - additive"
+        int  QtyReleasedPacks            "additive"
+        int  QtyShippedPacks             "additive"
+        int  QtyReceivedPacks            "additive"
+        int  QtyOnHandPacks              "semi-additive"
+        int  QtySoldPacks                "additive"
+        int  QtyExpiredPacks             "additive"
+        int  ExcursionCount              "additive"
+        numeric WorstMKT_C               "non-additive"
+        varchar FinalStatus              "Sold through / In stock / Expired / Quarantine candidate"
+    }
+    BridgeRecallImpact {
+        int  BatchKey               FK
+        varchar WarehouseLotID      FK "degenerate lot id"
+        int  ExcursionKey           FK
+        int  WarehouseKey           FK
+        int  PharmacyKey            FK
+        int  SaleDateKey            FK
+        int  PacksSold                  "additive"
+        numeric NetSalesUSD             "additive"
+    }

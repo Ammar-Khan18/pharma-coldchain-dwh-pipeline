@@ -1,0 +1,106 @@
+%% Milestone 5 — ai_master orchestration and the 7 generator threads
+%% Render:  mmdc -i docs/ai_master_dag.mmd -o docs/ai_master_dag.png -w 2400
+flowchart TB
+
+  subgraph TRIGGER["airflow dags trigger ai_master --conf period=YYYY-MM"]
+    A0["validate_conf<br/>refuses to run without a period<br/>writes meta.pipeline_run RUNNING"]
+  end
+
+  subgraph GEN["ai_generate — ONE Airflow task, 7 Python threads, one simulated clock"]
+    direction TB
+    CLK(["SimClock<br/>1 business day = N seconds<br/>threading.Event barrier per sim-day"])
+    T01["T01 master data (01)<br/>generate.generate_master()<br/>SCD2 PresClass flips"]
+    T02["T02 manufacturing (02)<br/>ier_generate.generate_manufacturing()"]
+    T03["T03 shipments (03)<br/>ier_generate.generate_delivery()"]
+    T04["T04 warehouse snapshots (04)<br/>ier_generate.generate_warehouse() / _step()"]
+    T05["T05 pharmacy sales (05)<br/>generate.generate_sales()"]
+    T06["T06 hospital demand (06)<br/>generate.generate_demand()"]
+    T07["T07 IoT stream (07)<br/>eet_generate.make_reading() / write_batch()"]
+    Q1(["Queue: released batch"])
+    Q2(["Queue: dispatched shipment line"])
+    Q3(["Queue: delivered line -> new lot"])
+    Q4(["Queue: in-transit shipments + stored lots"])
+
+    CLK -.-> T01 & T02 & T03 & T04 & T05 & T06 & T07
+    T02 --> Q1 --> T03
+    T03 --> Q2 --> Q4
+    T03 --> Q3 --> T04
+    T04 --> Q4
+    Q4 --> T07
+    T01 -.->|"new / changed SKUs"| T05
+  end
+
+  subgraph LAND["atomic writes: tmp name then rename"]
+    L1["landing/ 01,02,03,04,05,06 CSVs"]
+    L2["data/stream_landing/ 07 micro-batches<br/>+ _DONE_&lt;period&gt;.marker"]
+  end
+
+  subgraph INGEST["existing ingest DAGs — unchanged"]
+    I1["sdi_ingest  (01,05,06)"]
+    I2["ier_ingest  (02,03,04)"]
+    I3["eet_stream_ingest (90 s loop)"]
+  end
+
+  subgraph XFORM["existing transform DAGs — unchanged, Asset-triggered"]
+    X1["sdi_transform -> sdi_mart_published"]
+    X2["ier_transform -> ier_mart_published"]
+    X3["eet_transform -> eet_mart_published"]
+  end
+
+  subgraph SENSE["cross-mart sensors — reschedule mode, PERIOD-AWARE"]
+    S1["wait_sdi(period)<br/>poll meta for sdi SUCCESS @ period"]
+    S2["wait_ier(period)"]
+    S3["wait_eet(period)"]
+    SJ{{"all three green<br/>trigger_rule=all_success"}}
+  end
+
+  subgraph AIX["ai_transform — pool duckdb_writer (1 slot)"]
+    direction TB
+    C1["01 create schema ai"]
+    C2["02 conformed copies + DimMedicineDurable"]
+    C3["03 constellation views over sdi/ier/eet"]
+    C4["04 drill-across aggregates, one per source fact"]
+    C5["05 FactInventoryPosition360 (dense spine)"]
+    C6["06 FactMedicineMonth360"]
+    C7["07 FactBatchLifecycle (update milestones)"]
+    C8["08 BridgeRecallImpact"]
+    C9["09 decision rules -> ActionFlag"]
+    C10["10 aggregates agg_360_*"]
+    C11["11 data tests (14)"]
+    C12["12 checkpoint"]
+    C13["13 publish ai -> mart_ai"]
+    C14["14 SDI + IER + EET regression"]
+    C1-->C2-->C3-->C4-->C5-->C6-->C7-->C8-->C9-->C10-->C11-->C12-->C13-->C14
+  end
+
+  subgraph OBS["observability"]
+    O1["ai_query<br/>naive vs drill-across vs agg<br/>-> meta.query_log(variant)"]
+    O2["ai_storage_metrics<br/>-> meta.storage_snapshot"]
+    O3["check_sla<br/>-> meta.sla_log"]
+    O4["callbacks on EVERY task<br/>-> meta.task_event_log<br/>-> meta.dag_run_log"]
+  end
+
+  GRAF[["Grafana — Unified DE Observability<br/>auto-refresh 5-10 s"]]
+  PBI[["Power BI — 360 Degree Inventory Intelligence<br/>5 pages over mart_ai.v_ai_*"]]
+
+  A0 --> GEN
+  T01 & T02 & T03 & T04 & T05 & T06 --> L1
+  T07 --> L2
+  L1 --> I1 & I2
+  L2 --> I3
+  I1 --> X1
+  I2 --> X2
+  I3 --> X3
+  X1 --> S1
+  X2 --> S2
+  X3 --> S3
+  S1 & S2 & S3 --> SJ --> AIX
+  AIX --> O1 & O2 & O3
+  O4 -.-> GRAF
+  O1 & O2 & O3 --> GRAF
+  C13 --> PBI
+
+  classDef new fill:#e8f4ff,stroke:#1f6fb5,stroke-width:2px
+  classDef old fill:#f4f4f4,stroke:#888
+  class GEN,SENSE,AIX,OBS new
+  class INGEST,XFORM old

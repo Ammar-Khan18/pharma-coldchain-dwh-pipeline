@@ -1,0 +1,195 @@
+# =====================================================================
+# config/ai_thresholds.yaml
+# The ONE place every Milestone-5 (AI / All-Integrated) decision threshold
+# is defined. Same discipline as config/ier_thresholds.yaml and
+# config/eet_thresholds.yaml.
+#
+# WHY A CONFIG FILE AT ALL
+#   "Reorder when cover drops below lead time" is a BUSINESS rule, not a fact
+#   about the data. Milestone 3 lesson P35 was two measures disagreeing because
+#   one cut at 60 days and the other at 90. Here every number lives once. The
+#   transform loads this file into DuckDB table stg._ai_thresholds; the SQL in
+#   sql/ai/*.sql reads the values from that table; the Power BI views inherit
+#   them because they read the aggregates built from it. Change a number here,
+#   re-run ai_transform, and the mart, the report and both dashboards move
+#   together.
+#
+#   Everything that CAN be measured from the data is measured, not typed in.
+#   Values marked "COMPUTED" are placeholders overwritten at transform time.
+#
+# Read by:  transform/transform_lib.py  (load_ai_thresholds)
+#           dags/ai_transform.py        (task load_thresholds)
+#           sql/ai/ai_60_decision_rules.sql
+#           sql/ai/ai_70_aggregates.sql
+# =====================================================================
+version: 1
+
+# ---------------------------------------------------------------------
+# 1. Calendar — the common business calendar of the constellation
+# ---------------------------------------------------------------------
+calendar:
+  # Phase 0 §1.5: SDI ran to 2026-05, IER stopped at 2026-02, EET's 07 batch
+  # history at 2025-12 with stream micro-months 2026-03/04. The catch-up pulls
+  # every source up to the same month; the two AI refreshes then move all seven
+  # sources together.
+  catchup_ier_periods:  ["2026-03", "2026-04", "2026-05"]
+  catchup_eet_periods:  ["2026-05"]          # 2026-03 / 2026-04 already streamed
+  common_end_month:     "2026-05"
+  refresh_periods:      ["2026-06", "2026-07"]
+
+# ---------------------------------------------------------------------
+# 2. Demand — the trailing window the replenishment maths uses
+# ---------------------------------------------------------------------
+demand:
+  trailing_window_days: 30     # AvgDailyDemand30 = mean over the trailing 30 days
+                               # of (pharmacy units sold + allocated hospital
+                               # consumption) at the medicine x warehouse grain.
+                               # Matches ier_thresholds.depletion.trailing_window_days
+                               # so the two marts' "average daily" means the same thing.
+  min_days_observed: 7         # fewer observed days -> AvgDailyDemand is NULL, not 0,
+                               # and DaysOfCover is published as NULL ("no history")
+  stdev_window_days: 90        # the window for stdev(daily demand) in the safety-stock
+                               # formula. 30 days is too few for a stable sigma; 90 is
+                               # one quarter and matches the overstock horizon below.
+
+  # ASSUMPTION (Phase 0 §4.4). 06_hospital_demand is MONTHLY and has no warehouse
+  # column anywhere. Monthly consumption is spread to days and allocated to
+  # warehouses by that warehouse's share of the medicine's pharmacy sales in the
+  # same month (from 05.SourceWarehouseID, populated on 100 % of rows). When a
+  # medicine had no pharmacy sales that month the shares are equal across the
+  # warehouses that held stock. The allocated daily values sum back EXACTLY to
+  # 06's monthly totals - test AI-T6 enforces it.
+  hospital_monthly_to_daily: even_days
+  hospital_warehouse_allocation: pharmacy_sales_share
+  hospital_allocation_fallback: equal_across_stocking_warehouses
+
+# ---------------------------------------------------------------------
+# 3. Replenishment — reorder point and safety stock
+# ---------------------------------------------------------------------
+replenishment:
+  service_level_pct: 95        # -> z = 1.645 (one-sided normal). The classic
+                               # pharma distribution target; raise to 99 (z = 2.326)
+                               # for cold-chain-critical SKUs if the team wants it.
+  z_score: 1.645               # derived from service_level_pct; kept explicit so the
+                               # SQL never needs an inverse-normal function
+  lead_time_basis: median_actual_lead_time_days
+  # ^ NOT typed in. Measured from ier.FactShipmentLine.ActualLeadTimeDays at
+  #   transform time and written to stg._ai_thresholds as computed_lead_time_days.
+  #   Measured on 2026-12-15: median 2 days, sigma 1.63, range 1-10 over 1,071 lines.
+  lead_time_days_floor: 1      # guard only: clamp an absurd computed median
+  lead_time_days_ceiling: 60   # (empty or corrupt 03) into this range
+  review_period_days: 7        # the planner's ordering cycle, used by the
+                               # suggested reorder quantity on the Action List page
+
+  # ReorderPoint  = AvgDailyDemand30 * LeadTimeDays + SafetyStock
+  # SafetyStock   = z * stdev(daily demand over stdev_window_days) * sqrt(LeadTimeDays)
+  # SuggestedQty  = ReorderPoint + AvgDailyDemand30 * review_period_days
+  #                 - AvailableForDecision - InTransitPacks     (floored at 0)
+
+# ---------------------------------------------------------------------
+# 4. Cover — the four inventory pillars' thresholds
+# ---------------------------------------------------------------------
+cover:
+  stockout_on_hand_packs: 0    # a stockout IS zero available - stated so the SQL
+                               # has exactly one definition
+  overstock_days: 90           # > 90 days of cover is capital sitting still; one
+                               # quarter. Same number as ier_thresholds.cover.overstock_days
+                               # so IER's "Overstock" and the 360's agree.
+  risk_basis: computed_lead_time_days   # cover < lead time  =>  stockout risk
+
+# ---------------------------------------------------------------------
+# 5. Availability — what stock a planner may actually promise
+# ---------------------------------------------------------------------
+availability:
+  # AvailableForDecision = AvailableQuantityPacks
+  #                        - QuarantineQuantityPacks
+  #                        - packs on lots flagged by the cold chain (EET)
+  # This is the number every decision rule uses. Publishing on-hand instead
+  # would promise stock that QA has frozen.
+  subtract_quarantine: true
+  subtract_coldchain_flagged_lots: true
+
+  # A lot is "cold-chain flagged" when, inside the trailing window, it was
+  # exposed to at least one excursion whose severity is at or above the band
+  # below, OR its cumulative degree-minutes exceed the limit.
+  coldchain_flag_min_severity: Major        # Minor / Major / Critical (eet_thresholds bands)
+  coldchain_flag_degree_minutes: 120.0      # degC-minutes outside range, cumulative
+  coldchain_flag_window_days: 30
+  quarantine_candidate_min_severity: Critical   # -> ActionFlag 'Quarantine & investigate'
+
+  # Phase 0 §2.3 Gap 3: only 24 of 84 storage zones are instrumented (28.6 %).
+  # Stock in an uninstrumented zone is NOT flagged (we have no evidence either
+  # way) but it IS counted and surfaced as its own KPI, because unmonitored
+  # cold-chain stock is itself a compliance exposure.
+  report_unmonitored_zone_stock: true
+
+# ---------------------------------------------------------------------
+# 6. Expiry — the write-off ladder, identical to IER's
+# ---------------------------------------------------------------------
+expiry_buckets:
+  - {label: "Expired",    max_days: 0}
+  - {label: "0-30 days",  max_days: 30}
+  - {label: "31-60 days", max_days: 60}
+  - {label: "61-90 days", max_days: 90}
+  - {label: ">90 days",   max_days: null}
+
+expiry_waste:
+  # ExpiryWasteRiskPacks = near-expiry packs that demand cannot absorb before
+  # they expire:
+  #   max(0, NearExpiryPacks(<= horizon) - AvgDailyDemand30 * DaysToExpiry)
+  horizon_days: 90             # the near-expiry horizon the risk is computed over
+  min_risk_packs: 1            # below this the flag is not raised (noise floor)
+  # FEFO violation ran at 49.5 % of applicable lot-days in IER (Phase 0 §12).
+  # A pair whose expiry-waste risk is positive AND whose FEFO compliance is
+  # below this gets "Push sales / redistribute" rather than "Reduce orders".
+  fefo_compliance_floor_pct: 60
+
+# ---------------------------------------------------------------------
+# 7. Transfer — overstock in one warehouse against risk in another
+# ---------------------------------------------------------------------
+transfer:
+  enabled: true                # the warehouse grain supports it (Phase 0 §4.4)
+  min_surplus_days_of_cover: 120   # donor must be this far above cover
+  max_receiver_days_of_cover: 7    # receiver must be this far below
+  min_transfer_packs: 50           # below this the freight is not worth it
+
+# ---------------------------------------------------------------------
+# 8. ActionFlag — one value per medicine x warehouse x day, by priority
+# ---------------------------------------------------------------------
+# Evaluated top to bottom; the FIRST match wins, so every row gets exactly one
+# flag. Safety first, then stockouts, then capital.
+action_priority:
+  - Quarantine & investigate     # cold chain: a Critical excursion on stock in hand
+  - Reorder now                  # AvailableForDecision < ReorderPoint and nothing in transit
+  - Expedite                     # AvailableForDecision < ReorderPoint but stock IS in transit
+  - Transfer                     # surplus at one warehouse, risk at another (section 7)
+  - Push sales / redistribute    # expiry-waste risk positive
+  - Reduce orders                # DaysOfCover > overstock_days
+  - OK
+
+# ---------------------------------------------------------------------
+# 9. Coherence indicator (honesty, not a decision rule)
+# ---------------------------------------------------------------------
+coherence:
+  # Phase 0 §5: warehouse depletion and generated demand correlate at 0.004.
+  # The ratio is published so the dashboard states the limitation instead of
+  # hiding it; it never drives an ActionFlag.
+  publish_supply_demand_ratio: true
+  expected_correlation: 0.004
+  note: >
+    02/03/04 and 05/06 come from independently written generators and do not
+    reconcile. Warehouse outflow is measured from 04 (Picked/Shipped/Depletion);
+    demand is measured from 05 + 06. The ratio between them is reported as a
+    data-integration finding, not as a KPI target.
+
+# ---------------------------------------------------------------------
+# 10. The dense spine of the 360 snapshot
+# ---------------------------------------------------------------------
+spine:
+  # Phase 0 §4.3: ier.agg_wh_med_day is dense only per pair between that pair's
+  # first and last stock day, so a stockout on the newest day is invisible in it.
+  # The 360 fact builds its own spine: every active medicine x every warehouse x
+  # every day in the window, so a zero row exists where there is no stock.
+  active_medicine_window_days: 365
+  active_medicine_rule: manufactured_or_shipped_or_stored_or_sold_in_window
+  warehouses: all_in_DimWarehouse        # excluding the -1 Unknown member
