@@ -53,16 +53,24 @@ CREATE TABLE IF NOT EXISTS eet."DimZone" (
     "ZoneKey"           INTEGER PRIMARY KEY DEFAULT nextval('eet.seq_dim_zone'),
     "ZoneNaturalKey"    VARCHAR,
     "WarehouseID"       VARCHAR,
+    -- M5 conformance fix F4: a real FK to the conformed ier."DimWarehouse".
+    -- WarehouseID alone is text and cannot be joined to the shared dimension,
+    -- which is what kept eet."DimZone" and ier."DimStorageZone" unconformed.
+    "WarehouseKey"      INTEGER DEFAULT -1,
     "StorageZoneID"     VARCHAR,
     "ZoneCode"          VARCHAR,
     "StorageCondition"  VARCHAR,
     "ZoneType"          VARCHAR,
     UNIQUE ("ZoneNaturalKey")
 );
+-- M5 fix F4, for databases built before Milestone 5 (the CREATE above is a
+-- no-op there). Idempotent.
+ALTER TABLE eet."DimZone" ADD COLUMN IF NOT EXISTS "WarehouseKey" INTEGER DEFAULT -1;
+
 INSERT INTO eet."DimZone"
-    ("ZoneKey", "ZoneNaturalKey", "WarehouseID", "StorageZoneID",
+    ("ZoneKey", "ZoneNaturalKey", "WarehouseID", "WarehouseKey", "StorageZoneID",
      "ZoneCode", "StorageCondition", "ZoneType")
-SELECT -1, 'UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'N/A', 'N/A', 'N/A'
+SELECT -1, 'UNKNOWN', 'UNKNOWN', -1, 'UNKNOWN', 'N/A', 'N/A', 'N/A'
 WHERE NOT EXISTS (SELECT 1 FROM eet."DimZone" WHERE "ZoneKey" = -1);
 
 -- ---------------------------------------------------------------------
@@ -250,6 +258,11 @@ CREATE TABLE IF NOT EXISTS eet."FactExcursion" (
     "DeviceKey"               INTEGER,
     "VehicleKey"              INTEGER,
     "ZoneKey"                 INTEGER,
+    -- M5 conformance fix F3: FactExcursion was the only EET fact without a
+    -- WarehouseKey, which left excursions out of any warehouse-grain
+    -- drill-across. Storage episodes take it from DimZone, transit episodes
+    -- from the shipment's destination warehouse, -1 otherwise.
+    "WarehouseKey"            INTEGER DEFAULT -1,
     "MedicineKey"             INTEGER,
     "LotKey"                  INTEGER,
     "CarrierKey"              INTEGER,
@@ -297,5 +310,8 @@ CREATE INDEX IF NOT EXISTS ix_fact_sr_zone       ON eet."FactSensorReading" ("Zo
 CREATE INDEX IF NOT EXISTS ix_fact_sr_vehicle    ON eet."FactSensorReading" ("VehicleKey", "ReadingDateKey");
 CREATE INDEX IF NOT EXISTS ix_hourly_zone        ON eet."FactThermalExposureHourly" ("ZoneKey", "DateKey", "HourOfDay");
 CREATE INDEX IF NOT EXISTS ix_hourly_vehicle     ON eet."FactThermalExposureHourly" ("VehicleKey", "DateKey", "HourOfDay");
+-- M5 fix F3, for databases built before Milestone 5. Idempotent.
+ALTER TABLE eet."FactExcursion" ADD COLUMN IF NOT EXISTS "WarehouseKey" INTEGER DEFAULT -1;
+
 CREATE INDEX IF NOT EXISTS ix_excursion_device   ON eet."FactExcursion" ("DeviceKey", "EpisodeStartDateKey");
 CREATE INDEX IF NOT EXISTS ix_lot_monitor_lot    ON eet."FactLotMonitoring" ("LotKey", "DateKey");

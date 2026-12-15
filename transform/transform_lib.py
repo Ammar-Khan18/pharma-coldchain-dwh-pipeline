@@ -42,9 +42,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SQL_MART = REPO_ROOT / "sql" / "mart"     # Phase 1 (SDI) transform SQL
 SQL_IER = REPO_ROOT / "sql" / "ier"       # Phase 2 (IER) transform SQL
 SQL_EET = REPO_ROOT / "sql" / "eet"       # Phase 3 (EET) transform SQL
+SQL_AI = REPO_ROOT / "sql" / "ai"         # Milestone 5 (AI constellation) SQL
 SQL_PG = REPO_ROOT / "sql" / "postgres"
 IER_THRESHOLDS = REPO_ROOT / "config" / "ier_thresholds.yaml"
 EET_THRESHOLDS = REPO_ROOT / "config" / "eet_thresholds.yaml"
+AI_THRESHOLDS = REPO_ROOT / "config" / "ai_thresholds.yaml"
 
 PG_DSN = os.environ.get(
     "IDA_PG_DSN",
@@ -323,3 +325,111 @@ def load_eet_thresholds(con, path=None) -> dict:
     row = con.execute("SELECT * FROM stg._eet_thresholds").fetchone()
     cols = [d[0] for d in con.description]
     return dict(zip(cols, row))
+
+
+# ---------------------------------------------------------------------------
+# Milestone 5 (AI constellation)
+# ---------------------------------------------------------------------------
+def load_ai_thresholds(con, path=None) -> dict:
+    """Load config/ai_thresholds.yaml into DuckDB for sql/ai/*.sql to read.
+
+    Creates:
+
+        stg._ai_thresholds        ONE row, one column per scalar threshold,
+                                  named by its LEAF key (overstock_days,
+                                  z_score, active_medicine_window_days, ...)
+        stg._ai_thresholds_kv     (key, num_value, txt_value) -- the same values
+                                  under their full dotted path
+        stg._ai_expiry_buckets    (seq, label, max_days)
+        stg._ai_action_priority   (seq, flag)
+
+    Why both shapes. ier_thresholds and eet_thresholds use the key/value shape,
+    so stg._ai_thresholds_kv keeps that convention for auditing and for the
+    "thresholds in force" panel. But sql/ai/*.sql reads these numbers in nearly
+    every expression, and
+        (SELECT num_value FROM stg._ai_thresholds WHERE key = 'cover.overstock_days')
+    repeated forty times is unreadable and easy to typo into silence -- a
+    mistyped key returns NULL, and a NULL threshold makes a comparison NULL,
+    which is FALSE, which silently drops a business rule. The wide one-row
+    table makes a typo a hard error: DuckDB raises on an unknown column.
+
+    Leaf names are unique across this file; load_ai_thresholds raises if a future
+    edit introduces a collision, rather than letting one threshold quietly
+    shadow another.
+
+    Returns the flat dict, so the Airflow task can log exactly which numbers the
+    run used and the report can quote them.
+    """
+    import yaml
+
+    cfg_path = Path(path) if path else AI_THRESHOLDS
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+
+    flat_num: dict[str, float] = {}
+    flat_txt: dict[str, str] = {}
+    leaf_of: dict[str, str] = {}          # leaf name -> full dotted path
+
+    def walk(prefix, node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                walk(f"{prefix}.{k}" if prefix else str(k), v)
+            return
+        if isinstance(node, list):
+            return                         # buckets / priority: handled below
+        leaf = prefix.rsplit(".", 1)[-1]
+        if leaf in leaf_of and leaf_of[leaf] != prefix:
+            raise ValueError(
+                f"ai_thresholds.yaml: leaf name {leaf!r} is used by both "
+                f"{leaf_of[leaf]!r} and {prefix!r}; the wide one-row table "
+                f"stg._ai_thresholds needs leaf names to be unique")
+        leaf_of[leaf] = prefix
+        if isinstance(node, bool):
+            flat_num[prefix] = 1.0 if node else 0.0
+        elif isinstance(node, (int, float)):
+            flat_num[prefix] = float(node)
+        elif node is None:
+            flat_num[prefix] = None
+        else:
+            flat_txt[prefix] = str(node)
+
+    for key, val in cfg.items():
+        if key in ("expiry_buckets", "action_priority"):
+            continue
+        walk(key, val)
+
+    # --- the wide one-row table ------------------------------------------
+    cols, params = [], []
+    for path_key, val in list(flat_num.items()) + list(flat_txt.items()):
+        leaf = path_key.rsplit(".", 1)[-1]
+        cols.append(f'? AS "{leaf}"')
+        params.append(val)
+    con.execute("CREATE OR REPLACE TABLE stg._ai_thresholds AS SELECT "
+                + ", ".join(cols), params)
+
+    # --- the key/value table, the project's usual shape -------------------
+    con.execute("CREATE OR REPLACE TABLE stg._ai_thresholds_kv "
+                "(key VARCHAR, num_value DOUBLE, txt_value VARCHAR)")
+    rows = ([(k, v, None) for k, v in flat_num.items()]
+            + [(k, None, v) for k, v in flat_txt.items()])
+    con.executemany("INSERT INTO stg._ai_thresholds_kv VALUES (?, ?, ?)", rows)
+
+    # --- the two lists -----------------------------------------------------
+    con.execute("CREATE OR REPLACE TABLE stg._ai_expiry_buckets "
+                "(seq INTEGER, label VARCHAR, max_days INTEGER)")
+    con.executemany(
+        "INSERT INTO stg._ai_expiry_buckets VALUES (?, ?, ?)",
+        [(i, b["label"], b.get("max_days"))
+         for i, b in enumerate(cfg.get("expiry_buckets") or [], start=1)])
+
+    con.execute("CREATE OR REPLACE TABLE stg._ai_action_priority "
+                "(seq INTEGER, flag VARCHAR)")
+    con.executemany(
+        "INSERT INTO stg._ai_action_priority VALUES (?, ?)",
+        [(i, f) for i, f in enumerate(cfg.get("action_priority") or [], start=1)])
+
+    flat = {**flat_num, **flat_txt}
+    print(f"load_ai_thresholds: {len(flat)} scalars, "
+          f"{len(cfg.get('expiry_buckets') or [])} expiry buckets, "
+          f"{len(cfg.get('action_priority') or [])} action flags "
+          f"from {cfg_path.name}")
+    return flat

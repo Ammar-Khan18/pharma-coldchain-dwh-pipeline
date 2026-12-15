@@ -1,0 +1,88 @@
+# =====================================================================
+# config/ai_sla.yaml — every SLA threshold for the AI constellation, in one
+# file (the same convention as config/ier_thresholds.yaml, eet_thresholds.yaml
+# and ai_thresholds.yaml: no threshold is hard-coded in SQL or Python).
+#
+# Read by the `check_sla` task of dags/ai_master.py, which compares three kinds
+# of thing against these numbers and writes one row per check to meta.sla_log:
+#
+#   dag        whole DAG-run wall time vs max_run_sec
+#   task       one task's wall time vs max_sec
+#   freshness  now() - the last loaded BUSINESS date of a source, vs max_age_hours
+#
+# Airflow's own `sla=` / `sla_miss_callback=` parameters are NOT used anywhere:
+# they are still accepted by the operator signature, but Airflow 3's own source
+# marks them "DEPRECATED - The SLA feature is removed in Airflow 3.0". The two
+# mechanisms actually used are the DeadlineAlert declared on ai_master and this
+# file.
+#
+# The numbers come from the measured Milestone 3 and 4 timings, with headroom:
+# a threshold nothing can ever breach teaches nothing, and one that fires on
+# every run is noise.
+# =====================================================================
+version: 1
+
+# ---------------------------------------------------------------------
+# Whole-DAG budgets, in seconds of wall time.
+# ---------------------------------------------------------------------
+dag:
+  ai_master:
+    max_run_sec: 1800          # 30 min: generate + 3 sensors + transform + query
+    # The DeadlineAlert on the DAG fires at 20 min (DAGRUN_QUEUED_AT + 20m) so
+    # the alert lands BEFORE this hard budget: one warning, then one breach.
+    deadline_alert_sec: 1200
+  ai_transform:
+    max_run_sec: 900
+  ai_generate:
+    max_run_sec: 600
+  ai_query:
+    max_run_sec: 300
+
+# ---------------------------------------------------------------------
+# Per-task budgets. Only the tasks worth watching are listed; a task that is
+# not listed is not checked.
+# ---------------------------------------------------------------------
+task:
+  ai_master.ai_generate:        {max_sec: 600}
+  ai_master.wait_sdi:           {max_sec: 900}
+  ai_master.wait_ier:           {max_sec: 900}
+  ai_master.wait_eet:           {max_sec: 900}
+  ai_master.run_ai_transform:   {max_sec: 900}
+  ai_transform.build_facts:     {max_sec: 420}
+  ai_transform.data_tests:      {max_sec: 120}
+  ai_transform.publish_to_mart: {max_sec: 300}
+
+# ---------------------------------------------------------------------
+# Data freshness: how old the newest BUSINESS date in each source may be,
+# measured from the end of the period the run was asked for -- not from the
+# wall clock, because the simulated calendar ends in 2026 while the machine
+# clock does not.
+#
+# `grace_hours` is added on top for the first run of a period, when the source
+# has not been generated yet.
+# ---------------------------------------------------------------------
+freshness:
+  reference: period_end          # period_end | wall_clock
+  grace_hours: 6
+  sources:
+    ods.master_data:           {max_age_hours: 8760, date_column: EffectiveFromDate}
+    ods.pharmacy_sales:        {max_age_hours: 36,   date_column: SalesDate}
+    ods.hospital_demand:       {max_age_hours: 744,  date_column: DemandMonth}
+    ods.manufacturing:         {max_age_hours: 72,   date_column: BatchReleaseDate}
+    ods.manufacturer_delivery: {max_age_hours: 72,   date_column: DispatchDate}
+    ods.warehouse:             {max_age_hours: 36,   date_column: SnapshotDate}
+    ods.iot_readings:          {max_age_hours: 24,   date_column: EventTimestampUTC}
+
+# ---------------------------------------------------------------------
+# The rehearsal deliberately breaches exactly one threshold, so the SLA panel
+# in Grafana shows a real miss rather than an empty table. Set
+# `enabled: true` and the named source's threshold is overridden for that run
+# only; the override is written into meta.sla_log.notes so nobody later
+# mistakes it for a genuine incident.
+# ---------------------------------------------------------------------
+rehearsal_breach:
+  enabled: false
+  scope: freshness
+  target: ods.iot_readings
+  max_age_hours: 1
+  note: "deliberate rehearsal breach - see docs/milestone5_progress.md"

@@ -140,7 +140,10 @@ def _bad_sales_rows(template: list[str], col: dict, start_id: int, n: int) -> li
 
 
 def generate_sales(period: str, year: int, month: int, k: int, bad_rows: int,
-                   cur, header: list[str], col: dict) -> dict:
+                   cur, header: list[str], col: dict,
+                   out_dir: Path | None = None) -> dict:
+    """One month of 05 pharmacy sales. out_dir defaults to LANDING_DIR; the
+    Milestone-5 generator passes a scratch folder for --dry-run runs."""
     src = SOURCE_DIR / SALES_SRC
     mm = f"{month:02d}"
     sampled = _reservoir_sample_sales(src, col, mm, k)
@@ -165,7 +168,7 @@ def generate_sales(period: str, year: int, month: int, k: int, bad_rows: int,
 
     bad = _bad_sales_rows(sampled[0], col, next_sale, bad_rows) if bad_rows else []
     out_name = f"05_pharmacy_sales_data__gen_{period}.csv"
-    _write_csv(LANDING_DIR / out_name, header, rows + bad)
+    _write_csv((out_dir or LANDING_DIR) / out_name, header, rows + bad)
     return {"source_file": out_name, "rows_generated": len(rows), "bad_rows": len(bad),
             "min_date": min(dates), "max_date": max(dates)}
 
@@ -174,7 +177,8 @@ def generate_sales(period: str, year: int, month: int, k: int, bad_rows: int,
 # 06 hospital demand
 # ---------------------------------------------------------------------------
 def generate_demand(period: str, year: int, month: int, cur,
-                    header: list[str], col: dict) -> dict:
+                    header: list[str], col: dict,
+                    out_dir: Path | None = None) -> dict:
     src = SOURCE_DIR / DEMAND_SRC
     mm = f"{month:02d}"
     hi, mi, di = col["HospitalID"], col["MedicineID"], col["DemandMonth"]
@@ -200,7 +204,7 @@ def generate_demand(period: str, year: int, month: int, cur,
         rows.append(row)
 
     out_name = f"06_hospital_demand_data__gen_{period}.csv"
-    _write_csv(LANDING_DIR / out_name, header, rows)
+    _write_csv((out_dir or LANDING_DIR) / out_name, header, rows)
     return {"source_file": out_name, "rows_generated": len(rows), "bad_rows": 0,
             "min_date": date(year, month, 1), "max_date": date(year, month, 1)}
 
@@ -225,7 +229,8 @@ def _flip_presclass(period: str, rows: list[list[str]], col: dict) -> list[str]:
     return changed
 
 
-def generate_master(period: str, n_changes: int, header: list[str], col: dict) -> dict:
+def generate_master(period: str, n_changes: int, header: list[str], col: dict,
+                    out_dir: Path | None = None) -> dict:
     src = SOURCE_DIR / MASTER_SRC
     with open(src, encoding="utf-8", newline="") as fh:
         r = csv.reader(fh)
@@ -243,19 +248,31 @@ def generate_master(period: str, n_changes: int, header: list[str], col: dict) -
     # PresClass flip runs EVERY refresh (deterministic) -> a new SCD2 version.
     presclass_changed = _flip_presclass(period, rows, col)
     out_name = f"01_master_data__gen_{period}.csv"
-    _write_csv(LANDING_DIR / out_name, header, rows)
+    _write_csv((out_dir or LANDING_DIR) / out_name, header, rows)
     return {"source_file": out_name, "rows_generated": len(rows), "bad_rows": 0,
             "min_date": None, "max_date": None,
             "presclass_changed": ",".join(presclass_changed)}
 
 
 # ---------------------------------------------------------------------------
-def _write_csv(path: Path, header: list[str], rows: list[list[str]]) -> None:
+def _write_csv(path: Path, header: list[str], rows: list[list[str]],
+               atomic: bool = True) -> None:
+    """Write one CSV.
+
+    atomic=True (Milestone 5) writes to '<name>.part' and then renames, so the
+    landing-zone file-watcher and ingest DAGs can never see a half-written
+    file. os.replace is atomic within a filesystem, and the temp file is a
+    sibling of the target so it always is. atomic=False restores the pre-M5
+    behaviour for anything that depends on the file appearing progressively.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as fh:
+    target = path.with_suffix(path.suffix + ".part") if atomic else path
+    with open(target, "w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh, lineterminator="\n")   # match the source files' '\n' endings
         w.writerow(header)
         w.writerows(rows)
+    if atomic:
+        os.replace(target, path)
 
 
 def _log_generation(cur, run_id: str, period: str, result: dict) -> None:
@@ -270,7 +287,8 @@ def _log_generation(cur, run_id: str, period: str, result: dict) -> None:
 
 
 def generate(period: str, price_change: int = 0, bad_rows: int = 0,
-             run_id: str | None = None, dsn: str = PG_DSN, seed: int | None = None) -> list[dict]:
+             run_id: str | None = None, dsn: str = PG_DSN, seed: int | None = None,
+             out_dir: Path | None = None) -> list[dict]:
     year, month = (int(x) for x in period.split("-"))
     run_id = run_id or "gen_" + datetime.now().strftime("%Y%m%dT%H%M%S")
     if seed is not None:
@@ -284,18 +302,21 @@ def generate(period: str, price_change: int = 0, bad_rows: int = 0,
         k = _avg_monthly_sales(cur)
         print(f"generate {period}: sales target ~{k} rows, bad_rows={bad_rows}, "
               f"price_change={price_change} (run {run_id})")
-        results.append(generate_sales(period, year, month, k, bad_rows, cur, sales_hdr, sales_col))
-        results.append(generate_demand(period, year, month, cur, demand_hdr, demand_col))
+        results.append(generate_sales(period, year, month, k, bad_rows, cur,
+                                      sales_hdr, sales_col, out_dir))
+        results.append(generate_demand(period, year, month, cur,
+                                       demand_hdr, demand_col, out_dir))
         # A fresh 01 master is written on EVERY refresh so the deterministic
         # PresClass flip (1-2 medicines) always produces a new DimMedicine SCD2
         # version; price_change adds optional (Type-1) retail-price changes.
         master_hdr = _read_header(SOURCE_DIR / MASTER_SRC)
-        results.append(generate_master(period, price_change, master_hdr, _idx(master_hdr)))
+        results.append(generate_master(period, price_change, master_hdr,
+                                       _idx(master_hdr), out_dir))
         for res in results:
             _log_generation(cur, run_id, period, res)
     for res in results:
         print(f"  wrote {res['source_file']}: {res['rows_generated']} rows "
-              f"(+{res['bad_rows']} bad) -> {LANDING_DIR}")
+              f"(+{res['bad_rows']} bad) -> {out_dir or LANDING_DIR}")
     return results
 
 

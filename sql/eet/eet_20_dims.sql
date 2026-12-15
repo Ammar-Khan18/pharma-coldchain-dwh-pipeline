@@ -32,6 +32,22 @@ WHERE i."AssetType" = 'WarehouseZone'
       WHERE z."ZoneNaturalKey" = i."WarehouseID" || '-' || i."StorageZoneID"
   );
 
+-- M5 fix F4: resolve DimZone."WarehouseKey" against the conformed
+-- ier."DimWarehouse" (copied into eet by eet_28, which runs before this file).
+-- Written as an UPDATE rather than a join in the INSERT above so that zones
+-- loaded before Milestone 5 are resolved too. -1 when the warehouse is unknown.
+UPDATE eet."DimZone" z
+SET "WarehouseKey" = COALESCE(w."WarehouseKey", -1)
+FROM (SELECT "WarehouseID", "WarehouseKey" FROM eet."DimWarehouse") w
+WHERE w."WarehouseID" = z."WarehouseID"
+  AND z."ZoneKey" <> -1
+  AND z."WarehouseKey" IS DISTINCT FROM w."WarehouseKey";
+
+-- any zone whose WarehouseID matches no warehouse at all keeps -1, never NULL
+UPDATE eet."DimZone"
+SET "WarehouseKey" = -1
+WHERE "WarehouseKey" IS NULL;
+
 -- --- DimDevice ---------------------------------------------------------
 -- One row per DeviceID, with snapshot attributes refreshed every run.
 INSERT INTO eet."DimDevice"

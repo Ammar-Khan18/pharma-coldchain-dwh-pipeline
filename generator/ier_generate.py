@@ -144,12 +144,22 @@ def _dicts(header, rows):
     return [dict(zip(header, r)) for r in rows]
 
 
-def _write_csv(path: Path, header, rows) -> None:
+def _write_csv(path: Path, header, rows, atomic: bool = True) -> None:
+    """Write one CSV.
+
+    atomic=True (Milestone 5) writes to '<name>.part' and renames, so the
+    landing-zone watcher and ier_ingest can never pick up a half-written file.
+    os.replace is atomic within a filesystem and the temp file is a sibling of
+    the target, so it always is.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as fh:
+    target = path.with_suffix(path.suffix + ".part") if atomic else path
+    with open(target, "w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh, lineterminator="\n")      # match the source files
         w.writerow(header)
         w.writerows(rows)
+    if atomic:
+        os.replace(target, path)
 
 
 def sscc_check_digit(body17: str) -> str:

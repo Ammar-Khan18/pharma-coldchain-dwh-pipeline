@@ -213,13 +213,23 @@ def make_reading(rng: random.Random, seq: int, device_id: str, profile: dict,
 # ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
-def write_batch(rows: list[dict], out_dir: Path, period: str, batch_seq: int) -> Path:
+def write_batch(rows: list[dict], out_dir: Path, period: str, batch_seq: int,
+                atomic: bool = True) -> Path:
+    """Write one micro-batch of stream rows.
+
+    atomic=True (Milestone 5) writes to '<name>.part' and renames. The stream
+    ingest DAG polls this folder every 90 seconds, so without it a batch can be
+    read mid-write and the tail of the file lost.
+    """
     fname = f"stream_{period}_{batch_seq:04d}_{int(time.time()*1000)}.csv"
     path = out_dir / fname
-    with open(path, "w", newline="", encoding="utf-8") as fh:
+    target = path.with_suffix(path.suffix + ".part") if atomic else path
+    with open(target, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=COLS, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
+    if atomic:
+        os.replace(target, path)
     return path
 
 

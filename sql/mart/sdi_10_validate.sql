@@ -172,6 +172,10 @@ inc AS (
         NULLIF("HospitalID", '') AS hospital_id,
         "MedicineID"   AS medicine_id,
         "CustomerSegment" AS customer_segment,
+        -- M5 fix F1: degenerate supply-side identifiers (100% populated)
+        "SourceWarehouseID" AS source_warehouse_id,
+        "WarehouseLotID"    AS warehouse_lot_id,
+        "ProductionBatchID" AS production_batch_id,
         TRY_CAST("PharmacyDeliveryDate" AS DATE) AS pharmacy_delivery_date,
         TRY_CAST("BatchExpiryDate" AS DATE) AS batch_expiry_date,
         TRY_CAST("DaysToExpiryAtSale" AS INTEGER) AS days_to_expiry_at_sale,
@@ -228,7 +232,8 @@ FROM flags;
 
 CREATE OR REPLACE TABLE stg._clean_sales AS
 SELECT sales_transaction_id, sales_date, sales_channel, pharmacy_id, medicine_id,
-       customer_segment, quantity_sold, returned_qty, gross_sales, discount,
+       customer_segment, source_warehouse_id, warehouse_lot_id, production_batch_id,
+       quantity_sold, returned_qty, gross_sales, discount,
        net_sales, sales_tax, cogs, gross_margin, days_to_expiry_at_sale,
        src_etl_batch_id
 FROM stg._sales_eval WHERE reject_rule IS NULL;

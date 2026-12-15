@@ -12,6 +12,7 @@
 -- =====================================================================
 INSERT INTO sdi."FactPharmacySales"
     ("DateKey", "MedicineKey", "PharmacyKey", "SalesTransactionID", "CustomerSegment",
+     "SourceWarehouseID", "WarehouseLotID", "ProductionBatchID",
      "QuantitySold", "ReturnedQty", "GrossSales", "Discount", "NetSales", "SalesTax",
      "COGS", "GrossMargin", "DaysToExpiryAtSale", "MfgCost", "MRP", "ListTradePrice",
      etl_batch_id)
@@ -21,6 +22,7 @@ SELECT
     COALESCE(p."PharmacyKey", -1),
     c.sales_transaction_id,
     c.customer_segment,
+    c.source_warehouse_id, c.warehouse_lot_id, c.production_batch_id,
     c.quantity_sold, c.returned_qty, c.gross_sales, c.discount, c.net_sales,
     c.sales_tax, c.cogs, c.gross_margin, c.days_to_expiry_at_sale,
     mp.mfg_cost, mp.mrp, mp.list_trade_price,
@@ -41,3 +43,26 @@ LEFT JOIN sdi."DimPharmacy" p
 LEFT JOIN stg._clean_master mp ON mp.medicine_id = c.medicine_id
 ORDER BY date_key
 ON CONFLICT ("SalesTransactionID") DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- Milestone 5 fix F1 backfill. The fact is append-only and the clean step
+-- excludes SalesTransactionIDs already present, so rows loaded before M5
+-- would keep NULL in the three new degenerate columns. This one-time,
+-- idempotent backfill fills them; after the first run it matches no rows.
+-- rn = 1 keeps it deterministic when the ODS holds a re-landed duplicate.
+-- ---------------------------------------------------------------------
+UPDATE sdi."FactPharmacySales" f
+SET "SourceWarehouseID" = s.source_warehouse_id,
+    "WarehouseLotID"    = s.warehouse_lot_id,
+    "ProductionBatchID" = s.production_batch_id
+FROM (
+    SELECT "SalesTransactionID"  AS sales_transaction_id,
+           "SourceWarehouseID"   AS source_warehouse_id,
+           "WarehouseLotID"      AS warehouse_lot_id,
+           "ProductionBatchID"   AS production_batch_id
+    FROM pg.ods.pharmacy_sales
+    QUALIFY row_number() OVER (PARTITION BY "SalesTransactionID"
+                               ORDER BY loaded_at DESC) = 1
+) s
+WHERE s.sales_transaction_id = f."SalesTransactionID"
+  AND f."SourceWarehouseID" IS NULL;

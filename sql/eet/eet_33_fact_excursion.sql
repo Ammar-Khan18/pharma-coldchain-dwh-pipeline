@@ -51,7 +51,7 @@ episodes AS (
         (SELECT max(min_readings) FROM stg._eet_thresholds), 1)
 )
 INSERT INTO eet."FactExcursion"
-    ("DeviceKey","VehicleKey","ZoneKey","MedicineKey","LotKey","CarrierKey",
+    ("DeviceKey","VehicleKey","ZoneKey","WarehouseKey","MedicineKey","LotKey","CarrierKey",
      "EpisodeStartDateKey","EpisodeEndDateKey",
      "EpisodeStartTimestamp","EpisodeEndTimestamp",
      "ReadingsInEpisode","DurationMinutes",
@@ -60,7 +60,11 @@ INSERT INTO eet."FactExcursion"
      "SeverityKey","SeverityBand","AlertedFlag",
      etl_batch_id)
 SELECT
-    e."DeviceKey", e."VehicleKey", e."ZoneKey", e."MedicineKey",
+    e."DeviceKey", e."VehicleKey", e."ZoneKey",
+    -- M5 fix F3: storage episode -> the zone's warehouse; transit episode ->
+    -- the shipment's destination warehouse; otherwise the -1 Unknown member.
+    COALESCE(z."WarehouseKey", wv."WarehouseKey", -1) AS "WarehouseKey",
+    e."MedicineKey",
     e."LotKey", e."CarrierKey",
     CAST(strftime(e."EpisodeStartTimestamp", '%Y%m%d') AS INTEGER),
     CAST(strftime(e."EpisodeEndTimestamp",   '%Y%m%d') AS INTEGER),
@@ -78,6 +82,12 @@ CROSS JOIN (SELECT
     coalesce(max(minor_max_min), 15) AS minor_max,
     coalesce(max(major_max_min), 60) AS major_max
     FROM stg._eet_thresholds) t
+LEFT JOIN eet."DimZone" z
+       ON z."ZoneKey" = e."ZoneKey" AND z."ZoneKey" <> -1
+LEFT JOIN eet."DimVehicle" v
+       ON v."VehicleKey" = e."VehicleKey" AND v."VehicleKey" > 0
+LEFT JOIN eet."DimWarehouse" wv
+       ON wv."WarehouseID" = v."DestinationWarehouseID"
 LEFT JOIN eet."DimSeverity" sev
        ON sev."SeverityBand" =
            CASE WHEN e."DurationMinutes" <= t.minor_max THEN 'Minor'

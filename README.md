@@ -196,8 +196,11 @@ sudo service postgresql start                 # Postgres
 sudo systemctl start grafana-server           # Grafana (http://localhost:3000)
 source ~/ida-project/.venv/bin/activate       # venv
 export PYTHONDONTWRITEBYTECODE=1              # IMPORTANT (see note) — no stale .pyc
-# start Airflow (scheduler + api-server + dag-processor), e.g. in three terminals:
-airflow scheduler &   airflow api-server &   airflow dag-processor &
+# start Airflow (scheduler + api-server + dag-processor + triggerer), e.g. in four terminals:
+airflow scheduler &   airflow api-server &   airflow dag-processor &   airflow triggerer &
+# The triggerer is new in Milestone 5: ai_master declares a DeadlineAlert, and
+# that callback is executed by the triggerer. Everything else runs without it,
+# and the check_sla task writes meta.sla_log either way.
 # optional: the automated file-watcher (drop a CSV in landing/ -> auto-ingest)
 python ~/pipeline/ingestion/file_watcher.py &
 ```

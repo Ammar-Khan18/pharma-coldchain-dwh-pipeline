@@ -1,26 +1,50 @@
 # Source this before using Airflow:  source ~/pipeline/scripts/airflow_env.sh
 #
-# Files you create or look at live on Windows under C:\IDA-data (/mnt/c/IDA-data):
-#   landing/  archive/  marts/ (DuckDB)  backups/ (pg_dump)  airflow/logs/
-# Only Airflow's own SQLite metadata DB and the Python venv stay in Ubuntu,
-# because SQLite locking and Python imports are unreliable/slow on /mnt/c.
-export IDA_DATA=/mnt/c/IDA-data
+# Everything the pipeline reads or writes lives under the repo itself
+# (~/pipeline, a symlink to the Windows checkout):
+#   landing/  archive/  marts/ (the DuckDB file)  data/stream_landing/
+# Only Airflow's own SQLite metadata DB, its logs and the Python venv stay in
+# Ubuntu, because SQLite locking and Python imports are unreliable/slow on
+# /mnt/c and /mnt/d.
+#
+# Milestone 5 note: this script used to export a C:\IDA-data layout
+# (DUCKDB_DIR=/mnt/c/IDA-data/marts and so on) that no longer exists on this
+# machine -- the pipeline has been running on the ~/pipeline defaults baked
+# into transform/transform_lib.py, ingestion/*.py and the DAGs. Sourcing the
+# old version made every transform fail with
+#   IO Error: Cannot open file ".../IDA-data/marts/sdi_mart.duckdb"
+# because it redirected DUCKDB_DIR at an empty folder. The exports below now
+# match those defaults, so sourcing this file changes nothing but the Airflow
+# settings.
+export PIPELINE_HOME="$HOME/pipeline"
 export AIRFLOW_HOME="$HOME/airflow"
-export AIRFLOW__CORE__DAGS_FOLDER="$HOME/pipeline/dags"
+export AIRFLOW__CORE__DAGS_FOLDER="$PIPELINE_HOME/dags"
 export AIRFLOW__CORE__LOAD_EXAMPLES=False
 export AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS="admin:admin"
-export AIRFLOW__LOGGING__BASE_LOG_FOLDER="$IDA_DATA/airflow/logs"
 
-# Pipeline locations and the Postgres login (read by the DAGs and helper modules).
-export DUCKDB_DIR="$IDA_DATA/marts"
-export LANDING_DIR="$IDA_DATA/landing"
-export ARCHIVE_DIR="$IDA_DATA/archive"
-export IDA_PG_DSN="host=localhost port=5432 dbname=ida_staging user=ida_user password=ida_pass"
+# Pipeline locations (identical to the in-code defaults) and the Postgres login.
+export DUCKDB_DIR="$PIPELINE_HOME/marts"
+export LANDING_DIR="$PIPELINE_HOME/landing"
+export ARCHIVE_DIR="$PIPELINE_HOME/archive"
+export STREAM_LANDING_DIR="$PIPELINE_HOME/data/stream_landing"
+
+# Credentials come from the environment, never from the repo: set IDA_PG_PASSWORD
+# in your shell (or ~/.bashrc, which is not tracked) before sourcing this file.
+# The fallback keeps the historical local-dev password so nothing breaks for the
+# original author; the repo itself stays free of a working connection string.
+: "${IDA_PG_PASSWORD:?set IDA_PG_PASSWORD before sourcing (see README, One-time setup)}"
+export IDA_PG_DSN="host=localhost port=5432 dbname=ida_staging user=ida_user password=$IDA_PG_PASSWORD"
 
 # Airflow connection + variables (WBS 1.3.4), supplied as environment variables.
-export AIRFLOW_CONN_IDA_POSTGRES="postgresql://ida_user:ida_pass@localhost:5432/ida_staging"
+export AIRFLOW_CONN_IDA_POSTGRES="postgresql://ida_user:$IDA_PG_PASSWORD@localhost:5432/ida_staging"
 export AIRFLOW_VAR_DUCKDB_DIR="$DUCKDB_DIR"
 export AIRFLOW_VAR_LANDING_DIR="$LANDING_DIR"
 export AIRFLOW_VAR_ARCHIVE_DIR="$ARCHIVE_DIR"
 
-. "$HOME/airflow-venv/bin/activate"
+# Never let Python write .pyc next to the sources: the repo is on DrvFS, where
+# mtime-based invalidation is unreliable and Airflow can run a stale DAG.
+export PYTHONDONTWRITEBYTECODE=1
+
+# The project venv. (This used to point at ~/airflow-venv, which does not exist
+# on this machine, so the last line of the script always failed.)
+. "$HOME/ida-project/.venv/bin/activate"

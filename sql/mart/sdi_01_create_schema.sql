@@ -191,6 +191,14 @@ CREATE TABLE IF NOT EXISTS sdi."FactPharmacySales" (
     "PharmacyKey"         INTEGER NOT NULL,
     "SalesTransactionID"  VARCHAR PRIMARY KEY,   -- degenerate; also stops double loads
     "CustomerSegment"     VARCHAR,               -- degenerate
+    -- Milestone 5 (AI constellation) conformance fix F1: three degenerate
+    -- columns carried straight from the ODS, 100% populated on every row.
+    -- They are NOT resolved to surrogate keys here: doing so would make
+    -- sdi_transform read ier."DimWarehouse", which ier_28 copies FROM sdi --
+    -- a build cycle. The ai schema resolves them in one join.
+    "SourceWarehouseID"   VARCHAR,               -- degenerate -> ier.DimWarehouse
+    "WarehouseLotID"      VARCHAR,               -- degenerate -> ier.DimLot
+    "ProductionBatchID"   VARCHAR,               -- degenerate -> ier/eet.DimBatch
     "QuantitySold"        INTEGER,
     "ReturnedQty"         INTEGER,
     "GrossSales"          DECIMAL(12,2),
@@ -206,6 +214,13 @@ CREATE TABLE IF NOT EXISTS sdi."FactPharmacySales" (
     etl_batch_id          VARCHAR,
     loaded_at             TIMESTAMP DEFAULT current_timestamp
 );
+
+-- Milestone 5 fix F1, for databases built before Milestone 5: the
+-- CREATE TABLE IF NOT EXISTS above is a no-op on an existing table, so the
+-- three degenerate columns are added here as well. Idempotent.
+ALTER TABLE sdi."FactPharmacySales" ADD COLUMN IF NOT EXISTS "SourceWarehouseID" VARCHAR;
+ALTER TABLE sdi."FactPharmacySales" ADD COLUMN IF NOT EXISTS "WarehouseLotID"    VARCHAR;
+ALTER TABLE sdi."FactPharmacySales" ADD COLUMN IF NOT EXISTS "ProductionBatchID" VARCHAR;
 
 -- ---------------------------------------------------------------------
 -- FactHospitalDemand  — PERIODIC SNAPSHOT fact (monthly)

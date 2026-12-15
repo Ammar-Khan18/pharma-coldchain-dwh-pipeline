@@ -61,6 +61,8 @@ MARTS = {
     "sdi": {"target": "mart",     "views": SQL_PG / "07_bi_views.sql"},
     "ier": {"target": "mart_ier", "views": SQL_PG / "10_bi_views_ier.sql"},
     "eet": {"target": "mart_eet", "views": SQL_PG / "14_bi_views_eet.sql"},
+    # Milestone 5: the All-Integrated constellation.
+    "ai":  {"target": "mart_ai",  "views": SQL_PG / "17_bi_views_ai.sql"},
 }
 
 # Schemas this script must never be allowed to write to, whatever it is asked.

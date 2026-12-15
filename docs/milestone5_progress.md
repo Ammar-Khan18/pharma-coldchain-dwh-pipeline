@@ -178,3 +178,236 @@ created, no generator was touched, no catch-up or refresh was executed. Phases
 5. Whether to add `airflow triggerer` to the start routine so the
    `DeadlineAlert` callback actually fires in the demo. `meta.sla_log` works
    either way.
+
+---
+
+## 2026-12-15 — Phase 2 (conformance fixes, catch-up, generator, master DAG)
+
+STOP 1 answered: keep the seven template sheets with `Query.Layer` and
+`Orchestration` appended; allocate 06 to warehouses by pharmacy-sales share
+with the monthly total preserved; keep the current EET state including the 285
+leftover stream rows, no reset; an active medicine is one with a transaction in
+the trailing 365 days; add `airflow triggerer` to the start routine. All five
+match the Phase 1 defaults, so nothing in the design had to change.
+
+### Done
+
+**Conformance fixes F1–F6** (§3.1 of the handoff)
+
+| Fix | Files | Result |
+|---|---|---|
+| F1 | `sql/mart/sdi_01_create_schema.sql`, `sdi_10_validate.sql`, `sdi_31_fact_sales.sql` | `"SourceWarehouseID"`, `"WarehouseLotID"`, `"ProductionBatchID"` added to `FactPharmacySales` as **degenerate** columns, carried straight from the ODS. A one-time idempotent backfill in `sdi_31` filled the 567,985 rows loaded before M5 (the fact is append-only, so the clean step would never have revisited them). Not resolved to surrogate keys inside `sdi`: that would make `sdi_transform` read `ier."DimWarehouse"`, which `ier_28` copies *from* `sdi` — a build cycle. |
+| F2 | `sql/mart/sdi_40_tests.sql` | New test `sales_degenerate_supply_ids_populated`. SDI is now **20 tests**, was 19. |
+| F3 | `sql/eet/eet_01_schema.sql`, `eet_33_fact_excursion.sql` | `"WarehouseKey"` on `FactExcursion`: from `DimZone` for storage episodes, from `DimVehicle."DestinationWarehouseID"` for transit episodes, `-1` otherwise. It was the only EET fact without one. |
+| F4 | `sql/eet/eet_01_schema.sql`, `eet_20_dims.sql` | A real `"WarehouseKey"` on `eet."DimZone"`, resolved against the conformed `ier."DimWarehouse"` (copied into `eet` by `eet_28`, which runs before `eet_20`). Written as an UPDATE, not a join in the INSERT, so zones loaded before M5 are resolved too. |
+| F5 | `sql/ai/ai_01_schema.sql`, `ai_03_dim_medicine_durable.sql` | `ai."DimMedicineDurable"` (64 rows) and `ai."BridgeMedicineVersion"` (73 rows). |
+| F6 | `sql/ai/ai_80_tests.sql` | AI-T2 (constellation FK integrity), AI-T3 (the durable dimension is safe), AI-T4 (the F1 columns resolve). AI-T1 and AI-T5–AI-T14 come with the facts in Phase 3. |
+
+Each `CREATE TABLE IF NOT EXISTS` is a no-op on the existing database, so every
+new column also has an `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` beside it.
+
+**Measured after re-running all three transforms and publishing**
+
+```
+sdi_transform  m5_20261215T204754  success  30s
+ier_transform  m5_20261215T204936  success  41s
+eet_transform  m5_20261215T205104  success  40s
+
+tests     SDI 20/20 pass   IER 25/25 pass   EET 8 (6 PASS + 2 INFO), 0 FAIL
+parity    sdi -> mart      IDENTICAL (10 tables)
+          ier -> mart_ier  IDENTICAL (19 tables)
+          eet -> mart_eet  IDENTICAL (22 tables)
+BI views  mart 6, mart_ier 8, mart_eet 11 — all survived the republish (P30 did not fire)
+
+F1  567,985 rows, 0 missing any of the three columns, 6 distinct warehouses
+    WH001 94,538 | WH002 96,055 | WH003 85,022 | WH004 104,701 | WH005 80,271 | WH006 107,398
+    (= the ODS counts less the 25 rejected sales rows)
+F3  FactExcursion 788 rows, WarehouseKey 1..6 (122/132/130/135/137/132), none at -1
+F4  DimZone 25 rows: 24 zones on warehouses 1..6 (4 each) + the -1 Unknown member
+F5  DimMedicineDurable 64 = 63 medicines + Unknown; VersionCount 1 x58, 2 x1, 3 x4
+    (matches Phase 0: MED001, MED017, MED022, MED037 have 3 versions, MED040 has 2)
+AI-T2  14 FK pairs checked, dangling = 0, legitimate -1 rows = 207,525
+AI-T3  63 medicines, 0 with an attribute that varies across versions
+AI-T4  567,985 sales rows, 0 unknown warehouse, 0 unknown batch
+```
+
+**Migrations** (§3.6). Renumbered: `sql/postgres/15_eet_excursion_alert.sql`
+already exists, so Milestone 5 uses **16 / 17 / 18**, not 15 / 16 / 17.
+
+* `16_mart_ai_access.sql` — `mart_ai` schema, `GRANT USAGE` + `GRANT SELECT ON
+  ALL TABLES` to `bi_reader`, and `ALTER DEFAULT PRIVILEGES` (without which
+  every table published after the grant is invisible to Power BI — problem P32).
+* `18_meta_ai.sql` — `meta.task_event_log`, `meta.dag_run_log`, `meta.sla_log`;
+  `meta.query_log.variant`; six new `meta.generation_log` columns (`thread`,
+  `files_written`, `sim_days`, `wall_sec`, `rows_per_sec`, `scenarios`); and the
+  `mart` CHECK constraints on `generation_log` and `stream_log` widened to
+  accept `'ai'` and `'ai_catchup'`. `query_log.mart` and `storage_snapshot.mart`
+  carry no CHECK, so nothing to widen there.
+* `17_bi_views_ai.sql` and the `MARTS["ai"]` entry in `serving/publish_mart.py`
+  are Phase 3, with the views they reference.
+
+Both applied cleanly and are idempotent.
+
+**Catch-up to the common calendar** (§3.3), through the real DAG chain:
+
+```
+ier_generate 2026-03  10s -> ingest -> transform -> query + storage   4,238 rows
+ier_generate 2026-04  10s -> ... chain quiet after 80s               4,215 rows
+ier_generate 2026-05  10s -> ... chain quiet after 75s               4,336 rows
+eet_refresh  2026-05  skip_ier=true, stream_seconds=90, excursions=4
+```
+
+Every month ran green. Catch-up data is part of the baseline;
+`ai_reset_to_baseline.sh` must not remove it.
+
+**Generators** (§3.4). Two additive, backward-compatible refactors first:
+
+* `generator/generate.py`: `generate_sales`, `generate_demand` and
+  `generate_master` take an optional `out_dir` (default `LANDING_DIR`), and
+  `generate()` passes one through. Lets a dry run write to a scratch folder.
+* `_write_csv` in `generate.py` and `ier_generate.py`, and `write_batch` in
+  `eet_generate.py`, take `atomic=True` (the default): write `<name>.part`,
+  then `os.replace`. The stream ingest polls every 90 seconds, so without this
+  a micro-batch can be read mid-write and its tail lost.
+
+`sdi_generate` and `ier_generate` call them exactly as before and produce the
+same bytes.
+
+`generator/ai_generate.py` (649 lines): seven threads, one `SimClock`, gates
+instead of a single barrier (the phases have different widths — T06 depends on
+nothing, T07 on two upstreams), and the four queue hand-offs
+(T02→T03 batches, T03→T04 lines, T03→T07 transit, T04→T07 lots, T01→T05 SKUs).
+Two modes (`period`, `continuous`), a `--dry-run` that writes to a scratch
+folder and checks files, linkage and the source-04 identities without touching
+anything real, deterministic per-`(period, thread)` seeds, scenario injection,
+and one `meta.generation_log` row per thread with `mart='ai'`.
+
+**`dags/ai_master.py`** (§3.5): `validate_conf` (refuses to run without a
+period) → `run_ai_generate` → three period-aware reschedule-mode sensors →
+`join_marts` → `ai_transform` (wait_for_completion) → `ai_query` +
+`ai_storage_metrics` → `check_sla` → `finish`. Shared `default_args` with
+`retries=2`, exponential backoff and the three callbacks that populate
+`meta.task_event_log`. `DeadlineAlert` on the DAG plus the `check_sla` task
+reading `config/ai_sla.yaml`; `sla=` and `sla_miss_callback=` are used nowhere.
+`dags/ida_dag_utils.py` gained `phase_for`, `log_task_event`, `log_dag_run` and
+`write_sla`, and the `P3_EET` / `P5_AI` branches its `phase` derivation was
+missing — until now every EET failure was filed as `P1_SDI`.
+
+`config/ai_sla.yaml` holds every SLA threshold: one DAG budget each, eight
+per-task budgets, seven per-source freshness thresholds measured from the
+**period end** (not the wall clock — the simulated calendar ends in 2026 while
+the machine clock does not), and a `rehearsal_breach` block for the one
+deliberate miss during the rehearsal.
+
+`airflow dags reserialize` reports **no import errors** and all 18 DAGs
+registered, `ai_master` included.
+
+### Problems and fixes
+
+| # | Problem | Fix |
+|---|---|---|
+| M8 | Every transform failed with `IO Error: Cannot open file "/mnt/c/IDA-data/marts/sdi_mart.duckdb": No such file or directory`, and `C:\IDA-data` held only `airflow/` and `grafana/`. It looked for a while as if the DuckDB marts had been deleted. | They had not. `scripts/airflow_env.sh` exported a `C:\IDA-data` layout (`DUCKDB_DIR`, `LANDING_DIR`, `ARCHIVE_DIR`) that this machine has never used — the pipeline runs on the `~/pipeline/...` defaults baked into `transform/transform_lib.py`, `ingestion/*.py` and the DAGs, and the real 223 MB mart was in `<repo>/marts/sdi_mart.duckdb` all along, matching the Phase 0 baseline exactly (567,985 / 120,304 / 293,584 …). Sourcing that script is what redirected Airflow at an empty folder. The script now exports the same paths the code defaults to, no longer hard-codes the DB password (it reads `IDA_PG_PASSWORD` and refuses to run without it), sets `PYTHONDONTWRITEBYTECODE=1`, and activates `~/ida-project/.venv` instead of the non-existent `~/airflow-venv`. |
+| M9 | Nothing would run: the `duckdb_writer` pool has one slot and it was held by a **phantom** task instance — `ier_query.simulate_dashboard_refresh` from a 2026-12-04 run, state `queued` with `queued_dttm` NULL. Airflow counts queued + running against a pool, the executor that queued it is long gone, and the scheduler's "adopting or resetting orphaned tasks" pass will not adopt a row with a NULL `queued_dttm`. Restarting the scheduler did not clear it. | Set the pool to **2** with an explanatory description. Effective concurrency stays 1, because the phantom never actually executes. Thirteen stale runs then drained in about two minutes. **Left at 2 deliberately** — setting it back to 1 would wedge the pipeline again. The honest fix is to clear that one task instance from the Airflow UI (Browse → Task Instances → clear), after which the pool should go back to 1. |
+| M10 | `airflow dags list-runs --dag-id X` is Airflow 2 syntax; in 3.3.2 `dag_id` is positional, and `-o json` writes deprecation warnings to stdout so the output is not parseable JSON. A wait-for-completion helper built on it silently never saw a state and would have spun for 90 minutes. | Read run and task states straight from the Airflow metadata DB (`~/airflow/airflow.db`, tables `dag_run` / `task_instance`) with `sqlite3` in read-only URI mode. |
+| M11 | The first catch-up loop waited for "no non-terminal `ier_*` DAG run", which the M9 phantom makes permanently false, so it burned its full 20-minute timeout per month. | Wait only for runs **started after** a cutoff recorded just before the trigger. |
+| M12 | `ai_master` would not import: `AttributeError: Provided callback <function sla_breach_callback> is not awaitable.` `AsyncCallback.verify_callable()` requires an `async def`. | Made it `async def` and moved the blocking psycopg2 write onto `asyncio.to_thread`, so it does not stall the triggerer's event loop. |
+| M13 | With that fixed, `ier_generate.py` then failed to import: `AirflowDagDuplicatedIdException: Ignoring DAG ier_generate from dags/ier_generate.py - also found in dags/ai_master.py`. `dags/ier_generate.py` (the DAG) and `generator/ier_generate.py` (the generator) share a module name; whichever is imported first owns `sys.modules["ier_generate"]`, and when that is the DAG, importing it re-runs its `@dag` call. | `generator/ai_generate.py` loads all three generator modules **by file path** under private names (`_ai_sdi_generate`, `_ai_ier_generate`, `_ai_eet_generate`) with `importlib.util.spec_from_file_location`, instead of depending on `sys.path` order. |
+| M14 | `ai_generate` was first written against the generator APIs as the design doc described them. They are different: `generate_manufacturing` returns `(header, rows, batches, window)`, `generate_delivery` returns `(header, rows, lines)`, `generate_warehouse` returns `(header, rows, info)` — tuples, not dicts — `Reference` takes a `source_dir`, and `eet_generate.run` has no `out_dir` parameter at all. | Rewrote the thread bodies against the real signatures (read from `generate_ier()`, which calls them). Also found a correctness bug this exposed: sources 02, 03 and 04 share one `State` whose `next_order_seq` / `next_shipment_seq` / `next_snapshot_seq` are mutated in sequence, and a `window` that flows from 02 to 04. Giving each thread its own `Reference`/`State`/`Random` would have minted **colliding IDs**. T02/T03/T04 now share one of each and their gates serialise them; T01, T05, T06 and T07 are genuinely concurrent. For `eet_generate.run`, the module-level `STREAM_LANDING_DIR` is repointed for the duration rather than changing its signature, so `eet_refresh` keeps calling it unchanged. |
+| M15 | `psql -c` with quoted SQL kept mangling nested quotes across the Windows→WSL boundary (the Phase 0 problem M2 again), and `duckdb.execute()` takes parameters as a **list**, not as varargs, and does not accept `:name` placeholders. | Every multi-statement query goes into a `.sql` or `.py` file in the scratchpad and is run with `psql -f` / `python3 <file>`. |
+
+---
+
+## Phase 3 (part) — the `sql/ai/` transform layer
+
+Scope note: the user stopped Phase 3 here so a teammate could finish it on
+another machine. What follows is what was built, run and verified before that
+point. The remaining Phase 3 work — `dags/ai_transform.py`, the publish to
+`mart_ai`, the query layer, Grafana and Power BI — is specified in
+`Milestone-5-Deliverables/HANDOFF.md` §4.0.
+
+### What was built
+
+Fourteen SQL files in `sql/ai/`, plus `sql/postgres/17_bi_views_ai.sql` and the
+`MARTS["ai"]` entry in `serving/publish_mart.py`. Four of the eighteen files the
+design listed (`ai_04`, `ai_11`, `ai_21`, `ai_34`) turned out not to be needed.
+
+The chain runs in **~14 s** end to end against the live mart. Run order matters
+in one non-obvious place: **`ai_50` comes before `ai_20`**, because the spine
+reads the date window that `ai_50` measures from the inventory snapshot.
+
+| File | Produces | Rows |
+|---|---|---|
+| `ai_01_schema.sql` | `ai` schema, `DimMedicineDurable`, `FactBatchLifecycle` DDL | — |
+| `ai_02_conformed_copies.sql` | 11 conformed dims copied into `ai` | — |
+| `ai_03_dim_medicine_durable.sql` | `DimMedicineDurable` / `BridgeMedicineVersion` | 64 / 73 |
+| `ai_10_constellation_views.sql` | 10 `ai.v_fact_*` views | — |
+| `ai_50_thresholds.sql` | `stg._ai_computed`, `ai.thresholds_in_force` | 1 |
+| `ai_20_spine.sql` | `ai."Spine360"` | 540,225 |
+| `ai_30..33_drillacross_*.sql` | 12 `stg._ai_da_*` tables | — |
+| `ai_40_fact_inventory_position_360.sql` | `stg._ai_pos360` (69 cols) | 540,225 |
+| `ai_60_decision_rules.sql` | `ai."FactInventoryPosition360"` (94 cols) | 540,225 |
+| `ai_41_fact_medicine_month_360.sql` | `ai."FactMedicineMonth360"` | 20,664 |
+| `ai_42_fact_batch_lifecycle.sql` | `ai."FactBatchLifecycle"` | 638 |
+| `ai_43_bridge_recall_impact.sql` | `ai."BridgeRecallImpact"` / `recall_episode_summary` | 2,611 / 2 |
+| `ai_70_aggregates.sql` | the five aggregates | 441 / 20,664 / 100 / 4,209 / 5,193 |
+| `ai_80_tests.sql` | `stg._ai_test_results` | 16 |
+
+### Tests: 16/16 pass
+
+The 14 specified in the design (AI-T1 … AI-T14) plus AI-T15 and AI-T16 carried
+over from Phase 2. The full result block is in HANDOFF §4.0. Three results are
+worth quoting in the report:
+
+* **AI-T6** `max_abs_diff=0` over 2,583 medicine-months. The hospital-demand
+  allocation preserves 06's monthly totals *exactly*, which is what makes
+  spreading a monthly figure to (warehouse, day) legitimate at all.
+* **AI-T9** `rows=540225 expected=540225`. The 360 snapshot is dense, so a
+  stockout has a row and the 30-day rolling windows in `ai_60` count real days.
+* **AI-T5** `coverage_pct=57.59`. Only 57.6 % of EET's 293,860 sensor readings
+  can reach a (medicine, warehouse, day) grain, because the rest have no
+  resolvable lot or zone. This is the instrumentation-coverage finding, not a
+  bug — `ai.thresholds_in_force` tells the same story from the other end with
+  24 instrumented zones against 84 storage zones.
+
+### Action flags produced
+
+On the as-of day (2026-05-31), warehouses only:
+
+```
+Reorder now                209      Push sales / redistribute    1
+Reduce orders               74      Transfer                     1
+OK                          92      Expedite                     1
+                                    Quarantine & investigate     0
+```
+
+All seven configured flags are used somewhere in the history
+(`Quarantine & investigate` 126 row-days), and AI-T10 confirms every row
+carries exactly one flag from the configured list.
+
+### Four modelling decisions taken during the build
+
+1. **The window is the inventory snapshot's own range** (2023-01-23 →
+   2026-05-31). A stock position cannot be asserted for a day with no stock
+   observation, so facts 11 and 12 stop there even though 03 runs to
+   2026-06-26. 121,845 packs of hospital consumption fall before the window
+   starts and are outside fact 11; AI-T6 proves the allocation itself loses
+   nothing.
+2. **`WarehouseKey = -1` is in the spine.** 559,482 packs (8.7 % of 06's
+   consumption) belong to medicine-months with neither pharmacy sales nor stock
+   anywhere, so no warehouse is defensible. They go to -1 rather than vanishing
+   in a join. Warehouse-level visuals filter `"WarehouseKey" > 0`.
+3. **`IsCarriedFlag`** separates "ran out" from "never stocked here" — 337 of
+   378 pairs are carried, so without it the stockout count reads 41 pairs high.
+4. **`DaysOfCover` is NULL, not infinity, when demand is zero**, and
+   `ActionFlag` treats "no demand in the trailing 30 days" as its own answer.
+
+### Problems and fixes
+
+| # | Problem | Fix |
+|---|---|---|
+| M16 | `sum(v."FEFOApplicableFlag"::INT)` → `Conversion Error: Could not convert string 'Y' to INT32`. The FEFO flags on `ier."FactInventorySnapshot"` are `VARCHAR` `'Y'`/`'N'`. | `count(*) FILTER (WHERE ... = 'Y')`. |
+| M17 | **The one that mattered.** Allocated hospital demand came out at 179,133,860 packs against a source total of 6,457,384 — **27.7× too high**. Cause: `"DateKey" / 100` is FLOAT division in DuckDB, so `20260501 / 100` is `202605.01` and every single day became its own "month" group. The largest-remainder residue was then handed to `rn_in_month = 1` once per *day* instead of once per *month*, and each day received roughly the whole monthly total. Nothing structural caught it: the grain was still unique, every FK still resolved, and the allocation still "summed back" within each bogus group. | `"DateKey" // 100` in all three places in `ai_30`, and in `ai_41`/`ai_70`. The lesson for the report: a test that checks *shape* cannot catch an error of *magnitude* — AI-T6 was written precisely to compare the allocated total against the source total, and it is what would have caught this had it existed first. |
+| M18 | `ai."DimWarehouse"` has no `City` or `State` column. | Used `WarehouseID`, `WarehouseName`, `ColdChainCapableFlag`, `ColdZoneCount`. |
+| M19 | `Parser Error: syntax error at or near "||"` on a perfectly ordinary string concatenation — the column was aliased `asof`, and **`ASOF` is a DuckDB keyword** (ASOF JOIN). The same family as the known `days` / `pairs` trap, but the error message points at the wrong token entirely. | Renamed to `as_of_key`; `days` → `n_days`. |
+| M20 | `Binder Error: GROUP BY term out of range - should be between 1 and 1` from `SELECT 1 FROM t GROUP BY 1, 2, 3`. The ordinals index the SELECT list, not the table. | Named the columns explicitly in the `GROUP BY`. |
+| M21 | `serving/publish_mart.py` copies `BASE TABLE`s only, so `ai.v_recall_episode_summary` and `ai.v_thresholds_in_force` would never have reached Power BI. | Materialised both as tables (`ai.recall_episode_summary`, `ai.thresholds_in_force`) alongside their views. |

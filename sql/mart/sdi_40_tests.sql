@@ -161,4 +161,19 @@ SELECT * FROM (
     SELECT 'pct_minus1_demand_date', (p < 1.0), 'pct=' || round(p, 4) FROM (
         SELECT 100.0 * count(*) FILTER (WHERE "DateKey" = -1) / nullif(count(*), 0) AS p
         FROM sdi."FactHospitalDemand")
+
+    -- M5 fix F2: the three degenerate supply-side columns are non-empty on
+    -- every row. They are the only bridge from a sale back to the warehouse,
+    -- lot and production batch, so the AI constellation breaks silently if a
+    -- future generator stops populating them.
+    UNION ALL
+    SELECT 'sales_degenerate_supply_ids_populated',
+           (bad = 0),
+           'rows=' || tot || ' missing_any=' || bad
+    FROM (
+        SELECT count(*) AS tot,
+               count(*) FILTER (WHERE "SourceWarehouseID" IS NULL OR "SourceWarehouseID" = ''
+                                   OR "WarehouseLotID"    IS NULL OR "WarehouseLotID"    = ''
+                                   OR "ProductionBatchID" IS NULL OR "ProductionBatchID" = '') AS bad
+        FROM sdi."FactPharmacySales")
 ) ORDER BY test_name;
