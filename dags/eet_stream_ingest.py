@@ -245,8 +245,12 @@ def eet_stream_ingest():
     @task(outlets=[EET_STREAM_ASSET])
     def maybe_emit_asset(result: dict) -> None:
         if not result.get("markers"):
-            print("[eet_stream_ingest] no _DONE_* marker this run; Asset not emitted")
-            return
+            # Skip, not return (problem M34): a task with outlets that ends in
+            # SUCCESS records an Asset event, so returning here emitted
+            # eet_stream_complete every 90 s. A skipped task emits nothing.
+            from airflow.sdk.exceptions import AirflowSkipException
+            raise AirflowSkipException(
+                "[eet_stream_ingest] no _DONE_* marker this run; Asset not emitted")
         # Archive the markers so we don't double-trigger
         archive = _stream_archive()
         for mname in result["markers"]:

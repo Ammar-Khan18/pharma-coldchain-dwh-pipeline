@@ -75,8 +75,14 @@ def _run(etl_batch_id: str, sql_file: str) -> None:
 @dag(
     dag_id=DAG_ID,
     start_date=datetime(2026, 12, 1),
-    schedule=[EET_ODS_ASSET, EET_STREAM_ASSET],
+    # EITHER Asset (problem M34): a plain list means ALL of them in Airflow,
+    # so stream refreshes queued forever waiting for an ODS event.
+    schedule=(EET_ODS_ASSET | EET_STREAM_ASSET),
     catchup=False,
+    # One run at a time (problem M33): every ingested file emits an Asset
+    # event, and overlapping runs share the stg.* work tables in DuckDB, so
+    # one run would test or tag rows another run staged. Queued events wait.
+    max_active_runs=1,
     default_args=default_args,
     tags=["phase3", "eet", "transform", "mart"],
 )

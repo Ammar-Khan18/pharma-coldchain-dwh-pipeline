@@ -151,6 +151,18 @@ async def sla_breach_callback(*args, **kwargs) -> None:
         "stream_seconds": Param(60, type="integer", minimum=1),
         "excursions": Param(3, type="integer", minimum=0),
         "sensor_timeout_min": Param(30, type="integer", minimum=1),
+        # Rehearsal switches, both OFF by default. They exist so the retry and
+        # SLA panels in Grafana show real rows from a real run, without
+        # editing config/ai_sla.yaml or the code for the rehearsal.
+        "simulate_transient_failure": Param(
+            False, type="boolean",
+            description="Fail validate_conf on its FIRST try only, so the "
+                        "retry policy (default_args_m5) is exercised and "
+                        "meta.task_event_log gets a real UP_FOR_RETRY row"),
+        "sla_breach_rehearsal": Param(
+            False, type="boolean",
+            description="Apply config/ai_sla.yaml's rehearsal_breach override "
+                        "for this run only (same as enabled: true there)"),
     },
     tags=["phase4", "ai", "master", "orchestration"],
 )
@@ -164,7 +176,15 @@ def ai_master():
         A master DAG that defaults its period silently refreshes the wrong
         month, which is far harder to notice than a failed first task.
         """
-        p = get_current_context()["params"]
+        ctx = get_current_context()
+        p = ctx["params"]
+        if p.get("simulate_transient_failure") and ctx["ti"].try_number <= 1:
+            # A deliberate, clearly labelled transient failure: the retry
+            # that follows succeeds, which is exactly what the retry panel
+            # and meta.task_event_log are meant to show.
+            raise RuntimeError(
+                "simulate_transient_failure: deliberate first-try failure "
+                "(rehearsal); the retry will succeed")
         period = str(p.get("period") or "").strip()
         if not period:
             raise ValueError(
@@ -188,7 +208,12 @@ def ai_master():
         return cfg
 
     # -----------------------------------------------------------------
-    @task
+    # retries=0, deliberately (problem M31). The generator is not idempotent:
+    # a try that dies AFTER writing its files (a WSL crash did exactly this in
+    # the first rehearsal) leaves them in the landing zone, the file watcher
+    # ingests them, and a retry would write and ingest the period a second
+    # time. A failed generation needs a person, not a silent second load.
+    @task(retries=0)
     def run_ai_generate(cfg: dict) -> dict:
         """The seven-thread generator, period mode. Writes to the real landing
         zone and stream folder, then the done-markers."""
@@ -359,7 +384,9 @@ def ai_master():
             # while the machine clock does not, so wall_clock would breach
             # every threshold on every run and teach nothing.
             fcfg = cfg.get("freshness") or {}
-            breach = cfg.get("rehearsal_breach") or {}
+            breach = dict(cfg.get("rehearsal_breach") or {})
+            if ctx["params"].get("sla_breach_rehearsal"):
+                breach["enabled"] = True
             y, m = (int(x) for x in period.split("-"))
             period_end = (datetime(y + (m // 12), (m % 12) + 1, 1)
                           - timedelta(days=1))

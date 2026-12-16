@@ -486,3 +486,55 @@ method, logging and correctness rules follow §4 exactly.
 | M25 | `ai_transform.finish` with `trigger_rule="all_done"` would have marked a failed run SUCCESS. | Default trigger rule; failures are recorded by the failure callback. |
 | M26 | q3 drill_across 218 rows vs agg 142. Only **269 of 793** excursions resolve to a durable medicine, and the 360 fact only holds resolved ones. | `DurableMedicineKey > 0` in the drill-across query; the coverage gap is a finding (same root as AI-T5's 57.6 %). |
 | M27 | `Spine360` (540,225 rows, 27 MB) is published to `mart_ai` although no BI view reads it. | Left as is for STOP 2; candidate to exclude from publish. |
+| M28 | Power BI: creating the measure `Excursions` failed: "a column with the same name already exists" (the `v_ai_coldchain_impact` column). Measure and column names share one namespace per model. | Renamed the measure `Excursion Count`. |
+| M29 | Power BI Desktop saved a model with **0 tables** although the MCP-created tables had refreshed over XMLA. Desktop still showed "pending changes in your queries", so the queries had never been *applied* and the save dropped them. | After creating the tables and measures over MCP, click Desktop's **Refresh now** banner (this applies the queries), check that the Data pane lists all 9 tables, then save. Ctrl+S sent with SendKeys while a dialog is open does nothing; use the title-bar save icon. |
+
+### Power BI: `bi/powerbi/ai_360.pbix`
+
+Five pages in the same styling as `eet_cold_chain.pbix` (cloned from the `sdi_business_v5` template): 360 Overview, Supply & Demand, Expiry & Velocity, Cold-Chain Risk, Action List. The model has 9 import tables, one per `mart_ai` view (`v_ai_overview_kpi`, `v_ai_action_list`, `v_ai_action_trend`, `v_ai_supply_demand`, `v_ai_expiry_risk`, `v_ai_coldchain_impact`, `v_ai_batch_lifecycle`, `v_ai_recall_exposure`, `v_ai_refresh_status`), read as `bi_reader`. Each page has the sidebar with filters and a DATA LOADED panel (data as of / rows / last refresh).
+
+How to rebuild it:
+1. `python tools/powerbi/ai_model_spec.py tables` and `... measures` print the MCP payloads.
+2. Open a copy of a styled pbix in Desktop, delete its tables, and create the 9 tables and the measures with the powerbi-modeling MCP.
+3. Click **Refresh now** in Desktop, then save (see M29).
+4. `python tools/powerbi/build_ai_report.py <model.pbix> <extracted v5 dir> <out.pbix>` injects the 5 PBIR pages (183 visuals).
+
+Numbers checked with DAX against the views (as of 31 May 2026): stockout pairs 207, overstock $1,486,048, value expiring in 90 days $1,742, unmonitored stock $1,343,574; demand 7,011,115 / received 11,058,951 / closing 739,021 (ratio 1.58); 1,205 packs expiring in 90 days, 627 at risk of waste, FEFO 76.9 %; 269 excursions, 16,380 minutes, 5,384 exposed packs, 44 pharmacies; 286 pairs needing action, 209 reorder now, 35,198 packs suggested, $1,487,214 behind the actions. The closing stock (739,021) equals `ier.FactInventorySnapshot` on the same day.
+
+### Baseline run through the live scheduler (period 2026-05)
+
+Triggered `ai_transform` → `ai_query` → `ai_storage_metrics` with `--conf '{"period":"2026-05"}'` through the running scheduler (not `dags test`). The laptop's battery ran down during `ai_transform` and WSL was killed mid-run. After `wsl --shutdown` and a restart of the services, the scheduler picked the interrupted run up and finished it under the same `etl_batch_id`. DuckDB opened cleanly afterwards.
+
+| DAG | run_id | state | `meta.dag_run_log` duration |
+|---|---|---|---|
+| ai_transform | baseline_ai_transform_20261216T013645 | SUCCESS, 25/25 tests | 662 s, including the outage (≈86 s when run without interruption) |
+| ai_query | baseline_ai_query_20261216T020111 | SUCCESS | 31 s |
+| ai_storage_metrics | baseline_ai_storage_metrics_20261216T020111 | SUCCESS | 8 s |
+
+`meta.test_result_log` for mart `ai`: 48 PASS, 10 INFO (fan-out reports), 0 FAIL. Median ms in this run (naive / drill-across / agg): q1 74.0 / 24.7 / 5.8, q2 20.0 / 16.9 / 4.7, q3 113.6 / 7.6 / 4.2, q4 35.5 / 7.7 / 2.6, q5 8.5 / 5.5 / 3.9. Partition test: table 7.1 ms vs Parquet 40.6 ms.
+
+All 16 Grafana panel queries of `ai_observability.json` run as `bi_reader` and return rows. The exception is "SLA checks", which is empty because only `ai_master.check_sla` writes `meta.sla_log`, and `ai_master` has not run yet (Phase 4).
+
+### Phase 4 rehearsal, first attempt (2026-12-16): interrupted by the machine
+
+Before the rehearsal: fresh backups `/mnt/c/IDA-data/backups/sdi_mart_pre_rehearsal_20261216_0212.duckdb` and `ida_staging_pre_rehearsal_20261216_0212.dump`, plus a census (`scripts/ai_census.py snap`) of every table in every mart.
+
+`ai_master` for 2026-06 (`demand_spike`, `shipment_delay`, `bad_rows` 5, `simulate_transient_failure`) started at 02:15. The deliberate retry worked as designed: `validate_conf` try 1 UP_FOR_RETRY, then try 2 SUCCESS, both in `meta.task_event_log`. The run never finished, for environmental reasons:
+
+| | Problem | Fix |
+|---|---|---|
+| M30 | The laptop went to sleep on idle (02:08 and 02:36) during the run. Each sleep killed the WSL session holding the Airflow services and the file watcher, and afterwards WSL answered every new session with `Wsl/Service/E_UNEXPECTED` until `wsl --shutdown`. | Hold a "system required" execution state for the whole rehearsal (`SetThreadExecutionState`). It changes no power settings and is released when the process stops. In PowerShell 5.1 the flag must be cast `[uint32]2147483713`: the literal `0x80000041` is a negative Int32, so the call fails silently, which happened in the first attempt. |
+| M31 | The crash killed `run_ai_generate` try 1 *after* it had written the 2026-06 files. Try 2 regenerated them, so `01_master_data__gen_2026-06.csv` was ingested twice (02:17 and 02:27). A retried generator task re-emits its period. | `run_ai_generate` now has `retries=0`: a failed generation needs a person, not a silent second load. The deliberate retry moved to `validate_conf`, which is safe to repeat. The half-loaded state was undone by restoring the 02:12 backups; the census then matched the baseline on every table (0 differences). |
+| M32 | Even without sleep, WSL crashed again (`E_UNEXPECTED`) with a load average of about 30. This machine has 8 GB of RAM (about 1 GB free, 2.4 GB compressed) and a 3.8 GB WSL VM. Airflow's LocalExecutor allows 32 parallel tasks, and the catch-up after the crash started several ingests and transforms at once. | Run the rehearsal with `AIRFLOW__CORE__PARALLELISM=4`, set when starting the services (not in the repo config), with other applications closed. |
+
+### Phase 4 rehearsal, second attempt (2026-12-16, from 14:17)
+
+Restarted from the restored baseline, with the charger in, parallelism 4 and the keep-awake working. The deliberate retry worked again (`validate_conf` try 1 UP_FOR_RETRY, try 2 SUCCESS); `run_ai_generate` took 55 s; `wait_sdi` passed.
+
+| | Problem | Fix |
+|---|---|---|
+| M33 | `wait_ier` never passed: all three `ier_transform` runs failed `reconcile_rows_mfg` / `reconcile_rows_warehouse` (`clean=12 in_fact=0`, `clean=3742 in_fact=0`). Each IER file the watcher ingests emits its own `IER_ODS_ASSET` event, so 03, then 02 and 04 started three `ier_transform` runs within 45 s. The `duckdb_writer` pool stops them writing at the same moment, but not from interleaving between tasks. All runs share the `stg._ier_recon` / `stg._clean_*` work tables and re-stamp `stg._batch`, so the rows reached the facts tagged with another run's `etl_batch_id`, and each run's tests counted the wrong batch. Parallelism 4 made the interleaving likely: the runs queued behind each other task by task. | `max_active_runs=1` on `sdi_transform`, `ier_transform` and `eet_transform`. Asset events that arrive while a run is active now queue, and the next run starts after it finishes. All three use the same `stg.*` pattern. To recover this rehearsal, one manual `ier_transform` run (`manual_ier_recover_2026-06`): the 2026-06 rows were already in ODS and the facts, so it found 0 new rows, passed its tests and republished `mart_ier`. The 2026-07 run tests the fix end to end. |
+| M34 | `wait_eet` never passed: the 2026-06 stream was ingested and its `_DONE_` marker archived, but `eet_transform` never started. Two M4 bugs, hidden because every earlier `eet_transform` run was triggered by hand. (1) `schedule=[EET_ODS_ASSET, EET_STREAM_ASSET]` means *both* Assets in Airflow, while the docstring says *either*; the ODS Asset only comes from the paused `eet_ingest_iot`, so stream events queued forever. (2) `maybe_emit_asset` returned normally when no marker was found, and a task with `outlets` that succeeds records an Asset event, so `eet_stream_complete` fired every 90 s, not once per period. | `schedule=(EET_ODS_ASSET \| EET_STREAM_ASSET)`; `maybe_emit_asset` raises `AirflowSkipException` when there is no marker (a skipped task emits no event). The 24 stale queue rows were cleared from the Airflow metadata DB. The scheduler re-parsed the DAG and started `eet_transform` itself; the manual `manual_eet_recover_2026-06` queued behind it (`max_active_runs=1`). |
+| M35 | `ai_query` failed `verify_variants_match`: drill-across and agg disagreed for q1 and q5 (drill-across had 63 medicine rows for 2026-06, the aggregate none). `ai."FactMedicineMonth360"` held no 2026-06 rows while `ai."FactInventoryPosition360"` ran to 2026-06-30. `ai_41_fact_medicine_month_360.sql` rolls up `ai."FactInventoryPosition360"`, but that table is created by `ai_60_decision_rules.sql`, which ran *after* ai_41 in `ai_transform`. ai_41 therefore always summarised the previous run's table. In the Phase 3 baseline both runs had the same window, so the lag was invisible. | `fact_month_360` now runs right after `decision_rules` (nothing in between reads the month fact). One corrected `ai_transform` run (`manual_ait_recover_2026-06`, conf period 2026-06) rebuilt the month fact, and the retries of `run_ai_query` re-ran `ai_query` against it. |
+
+After these recoveries `ai_master` for 2026-06 finished SUCCESS (18:24, after the laptop slept from 15:17 to 18:18 with the charger unplugged and the lid closed, which keep-awake cannot prevent). The census then showed the M33 race had also hit SDI: `sdi.FactHospitalDemand` batch `sdi_20261216T141947` held 2,268 rows for 756 source rows. Three `sdi_transform` runs started within a minute (01, 06, 05 ingests) and each inserted the same new demand rows. The 2026-06 numbers were therefore wrong (days of cover 388 → 47, suggested reorder 35,198 → 119,472, both from tripled demand). The `max_active_runs=1` fix from M33 already covers `sdi_transform`. Rather than patch the data, the 02:12 backups were restored again (2026-06 files moved to `/mnt/c/IDA-data/backups/failed_rehearsal2_2026-06/`) so that the rehearsal runs end to end without manual help, with all four fixes (M31, M33, M34, M35) in place.

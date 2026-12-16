@@ -14,15 +14,16 @@ Same shape as eet_transform: one task per SQL file, every DuckDB-writing task
 in the `duckdb_writer` pool (1 slot), one DuckDB connection per task.
 
 ORDER. ai_50_thresholds runs BEFORE ai_20_spine: the spine reads the window
-(stg._ai_window) that ai_50 computes. This is the order the files were built
-and verified in (HANDOFF §4.0), not the numeric one.
+(stg._ai_window) that ai_50 computes. ai_41 (fact_month_360) runs AFTER ai_60
+(decision_rules): it rolls up ai."FactInventoryPosition360", which ai_60
+creates. This is the dependency order, not the numeric one.
 
     start_run
     -> load_thresholds -> create_schema -> conformed_copies -> durable_medicine
     -> constellation_views -> window_and_thresholds -> spine
     -> drill_across_demand -> _supply -> _stock -> _coldchain
-    -> fact_position_360 -> fact_month_360 -> fact_batch_lifecycle
-    -> recall_bridge -> decision_rules -> build_aggregates -> data_tests
+    -> fact_position_360 -> fact_batch_lifecycle -> recall_bridge
+    -> decision_rules -> fact_month_360 -> build_aggregates -> data_tests
     -> export_partitions -> checkpoint -> publish -> parity_mart_ai
     -> regression_sdi_ier_eet -> finish
 """
@@ -388,8 +389,13 @@ def ai_transform():
         load_thresholds(b), create_schema(b), conformed_copies(b), durable_medicine(b),
         constellation_views(b), window_and_thresholds(b), spine(b),
         drill_across_demand(b), drill_across_supply(b), drill_across_stock(b),
-        drill_across_coldchain(b), fact_position_360(b), fact_month_360(b),
+        drill_across_coldchain(b), fact_position_360(b),
         fact_batch_lifecycle(b), recall_bridge(b), decision_rules(b),
+        # fact_month_360 AFTER decision_rules (problem M35): ai_41 rolls up
+        # ai."FactInventoryPosition360", which ai_60 (decision_rules) creates.
+        # Before it, ai_41 read the previous run's table and the month fact
+        # lagged one refresh behind (no 2026-06 rows after the 2026-06 run).
+        fact_month_360(b),
         build_aggregates(b), data_tests(b), export_partitions(b), checkpoint(b),
         publish(b), parity_mart_ai(b), regression_sdi_ier_eet(b), finish(b),
     ]

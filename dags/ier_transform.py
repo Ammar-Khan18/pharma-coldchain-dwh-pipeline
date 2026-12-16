@@ -138,6 +138,10 @@ def _append_test(con, name: str, passed: bool, detail: str) -> None:
     start_date=datetime(2026, 12, 1),
     schedule=[IER_ODS_ASSET],
     catchup=False,
+    # One run at a time (problem M33): every ingested file emits an Asset
+    # event, and overlapping runs share the stg.* work tables in DuckDB, so
+    # one run would test or tag rows another run staged. Queued events wait.
+    max_active_runs=1,
     default_args=default_args,
     tags=["phase2", "ier", "transform", "mart"],
 )

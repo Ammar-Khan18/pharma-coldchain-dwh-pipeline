@@ -102,6 +102,10 @@ def _run(etl_batch_id: str, sql_file: str) -> None:
     start_date=datetime(2026, 11, 1),
     schedule=[SDI_ODS_ASSET],
     catchup=False,
+    # One run at a time (problem M33): every ingested file emits an Asset
+    # event, and overlapping runs share the stg.* work tables in DuckDB, so
+    # one run would test or tag rows another run staged. Queued events wait.
+    max_active_runs=1,
     default_args=default_args,
     tags=["phase1", "sdi", "transform", "mart"],
 )

@@ -202,6 +202,15 @@ SELECT
     t."StockoutPairs", t."BelowReorderPointPairs", t."OverstockPairs"
 FROM mart_ai.agg_action_summary_day t;
 
+-- ---------- v_ai_refresh_status (Power BI footer: last AI refresh) ----
+DROP VIEW IF EXISTS mart_ai.v_ai_refresh_status CASCADE;
+CREATE VIEW mart_ai.v_ai_refresh_status AS
+SELECT etl_batch_id, refresh_label, started_at, finished_at, status
+  FROM meta.pipeline_run
+ WHERE dag_id = 'ai_transform' AND status = 'SUCCESS'
+ ORDER BY finished_at DESC NULLS LAST
+ LIMIT 1;
+
 -- ---------- grants ----------------------------------------------------
 GRANT USAGE ON SCHEMA mart_ai TO bi_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA mart_ai TO bi_reader;
