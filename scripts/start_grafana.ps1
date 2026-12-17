@@ -81,6 +81,20 @@ $env:GF_PATHS_LOGS = Join-Path $DataDir 'logs'
 $env:GF_PATHS_PLUGINS = Join-Path $DataDir 'plugins'
 $env:GF_PATHS_PROVISIONING = $prov
 $env:GF_SERVER_HTTP_ADDR = '127.0.0.1'
+
+# bi_reader password for the provisioned datasource. The YAML uses the
+# ${IDA_BI_PASSWORD} placeholder, which Grafana expands from its own
+# environment. Require it: refusing here beats starting Grafana with a blank
+# password and watching every panel say "db query error".
+if (-not $env:IDA_BI_PASSWORD) {
+    Write-Host ""
+    Write-Host "ERROR: IDA_BI_PASSWORD is not set." -ForegroundColor Red
+    Write-Host "Set it (and optionally IDA_PG_PASSWORD for the pipeline) in your"
+    Write-Host "PowerShell profile before running this script, e.g.:"
+    Write-Host "  `$env:IDA_BI_PASSWORD = '<bi_reader password>'"
+    Write-Host "See config\pg_dsn.example for the full list of variables."
+    exit 1
+}
 foreach ($d in $env:GF_PATHS_DATA, $env:GF_PATHS_LOGS, $env:GF_PATHS_PLUGINS,
                "$prov\datasources", "$prov\dashboards", "$prov\plugins", "$prov\alerting") {
     New-Item -ItemType Directory -Force $d | Out-Null

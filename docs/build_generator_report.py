@@ -17,8 +17,19 @@ from fpdf import FPDF
 
 REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / "docs" / "generator_report.pdf"
-DSN = os.environ.get("IDA_PG_DSN",
-                     "host=localhost port=5432 dbname=ida_staging user=ida_user password=ida_pass")
+DSN = os.environ.get("IDA_PG_DSN")
+if not DSN:
+    # Build from the environment; see config/pg_dsn.example. Never fall back to
+    # a hardcoded password: it would leak into every public copy of this repo.
+    _pw = os.environ.get("IDA_PG_PASSWORD")
+    if not _pw:
+        raise RuntimeError("Set IDA_PG_PASSWORD or IDA_PG_DSN before running; "
+                           "see config/pg_dsn.example.")
+    DSN = (f"host={os.environ.get('IDA_PG_HOST','localhost')} "
+           f"port={os.environ.get('IDA_PG_PORT','5432')} "
+           f"dbname={os.environ.get('IDA_PG_DB','ida_staging')} "
+           f"user={os.environ.get('IDA_PG_USER','ida_user')} "
+           f"password={_pw}")
 
 NAVY = (31, 78, 120); BLUE = (68, 114, 196); ORANGE = (237, 125, 49); GREEN = (112, 173, 71)
 GREY = (120, 120, 120); LIGHT = (217, 225, 242)

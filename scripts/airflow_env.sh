@@ -30,11 +30,12 @@ export LANDING_DIR="${LANDING_DIR:-$PIPELINE_HOME/landing}"
 export ARCHIVE_DIR="${ARCHIVE_DIR:-$PIPELINE_HOME/archive}"
 export STREAM_LANDING_DIR="${STREAM_LANDING_DIR:-$PIPELINE_HOME/data/stream_landing}"
 
-# Credentials come from the environment, never from the repo: set IDA_PG_PASSWORD
+# Credentials come from the environment, never from the repo. Set IDA_PG_PASSWORD
 # in your shell (or ~/.bashrc, which is not tracked) before sourcing this file.
-# The fallback keeps the historical local-dev password so nothing breaks for the
-# original author; the repo itself stays free of a working connection string.
-: "${IDA_PG_PASSWORD:?set IDA_PG_PASSWORD before sourcing (see README, One-time setup)}"
+# IDA_BI_PASSWORD is the read-only bi_reader login used by Grafana and Power BI;
+# it is optional here (the pipeline does not need it) but conventional to set
+# alongside IDA_PG_PASSWORD. See config/pg_dsn.example.
+: "${IDA_PG_PASSWORD:?set IDA_PG_PASSWORD before sourcing (see config/pg_dsn.example)}"
 export IDA_PG_DSN="host=localhost port=5432 dbname=ida_staging user=ida_user password=$IDA_PG_PASSWORD"
 
 # Airflow connection + variables (WBS 1.3.4), supplied as environment variables.

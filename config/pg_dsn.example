@@ -1,0 +1,46 @@
+# config/pg_dsn.example
+# Environment variables the pipeline reads for the Postgres login. Copy to
+# ~/.bashrc (above the interactive guard, so `wsl bash script.sh` sees them)
+# and set real values. Nothing in this repo is allowed to carry a working
+# password - scripts/airflow_env.sh and every Python module raise if
+# IDA_PG_PASSWORD is not set.
+#
+# WHY. The repo was shared without this file in Milestones 1-4 and 35 tracked
+# files leaked `ida_pass` / `bi_pass` into git history. Rotate both passwords
+# (ALTER ROLE ida_user PASSWORD '...'; ALTER ROLE bi_reader PASSWORD '...')
+# BEFORE the repo goes public, because those old values stay in the history
+# forever.
+#
+# WHO READS WHAT
+#   ida_user    (read-write)  used by the pipeline: ingest, transform, publish,
+#                             query, storage-metrics, ai_master, and every
+#                             psql invocation in the README.
+#                             env var: IDA_PG_PASSWORD
+#   bi_reader   (read-only)   used by Grafana and Power BI only.
+#                             env var: IDA_BI_PASSWORD
+#
+# WHERE THEY ARE READ
+#   scripts/airflow_env.sh     IDA_PG_PASSWORD -> IDA_PG_DSN,
+#                              AIRFLOW_CONN_IDA_POSTGRES
+#   Python modules             os.environ["IDA_PG_PASSWORD"] (via the shared
+#                              _default_pg_dsn helper, which also honours
+#                              IDA_PG_DSN when it is set directly)
+#   Grafana                    bi/grafana/provisioning/datasources/ida_postgres.yaml
+#                              uses the $IDA_BI_PASSWORD placeholder, which
+#                              Grafana expands at provisioning time
+#   README psql examples       PGPASSWORD="$IDA_PG_PASSWORD" psql ...
+
+# -------- required --------
+export IDA_PG_PASSWORD='replace-me-with-the-ida_user-password'
+
+# -------- required if Grafana or Power BI runs locally --------
+export IDA_BI_PASSWORD='replace-me-with-the-bi_reader-password'
+
+# -------- optional (defaults match a WSL / Postgres 15 install) --------
+# export IDA_PG_HOST=127.0.0.1    # Grafana on Windows: use 127.0.0.1, not
+#                                 # 'localhost' - Windows resolves localhost to
+#                                 # ::1 first and WSL's Postgres is IPv4-only.
+# export IDA_PG_PORT=5432
+# export IDA_PG_DB=ida_staging
+# export IDA_PG_USER=ida_user
+# export IDA_PG_DSN="host=127.0.0.1 port=5432 dbname=ida_staging user=ida_user password=$IDA_PG_PASSWORD"

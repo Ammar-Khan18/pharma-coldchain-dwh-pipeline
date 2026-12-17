@@ -48,10 +48,28 @@ IER_THRESHOLDS = REPO_ROOT / "config" / "ier_thresholds.yaml"
 EET_THRESHOLDS = REPO_ROOT / "config" / "eet_thresholds.yaml"
 AI_THRESHOLDS = REPO_ROOT / "config" / "ai_thresholds.yaml"
 
-PG_DSN = os.environ.get(
-    "IDA_PG_DSN",
-    "host=localhost port=5432 dbname=ida_staging user=ida_user password=ida_pass",
-)
+def _default_pg_dsn() -> str:
+    """Postgres DSN from the environment; never from the repo. See
+    config/pg_dsn.example. IDA_PG_DSN is honoured if set; otherwise one is
+    built from IDA_PG_PASSWORD (required) and optional IDA_PG_HOST / PORT /
+    USER / DB. Raises if no password is set, so an unconfigured import
+    fails loudly instead of falling back to a hardcoded password."""
+    dsn = os.environ.get("IDA_PG_DSN")
+    if dsn:
+        return dsn
+    pw = os.environ.get("IDA_PG_PASSWORD")
+    if not pw:
+        raise RuntimeError(
+            "Set IDA_PG_PASSWORD (or IDA_PG_DSN directly) in the environment "
+            "before using this module; see config/pg_dsn.example.")
+    return (f"host={os.environ.get('IDA_PG_HOST','localhost')} "
+            f"port={os.environ.get('IDA_PG_PORT','5432')} "
+            f"dbname={os.environ.get('IDA_PG_DB','ida_staging')} "
+            f"user={os.environ.get('IDA_PG_USER','ida_user')} "
+            f"password={pw}")
+
+
+PG_DSN = _default_pg_dsn()
 
 
 def duckdb_path() -> Path:

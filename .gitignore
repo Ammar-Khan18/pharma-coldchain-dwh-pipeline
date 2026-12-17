@@ -29,8 +29,11 @@ marts/partitions/
 !/docs/milestone5_discovery.md
 !/docs/milestone5_progress.md
 !/docs/ai_design.md
+!/docs/ai_data_dictionary.md
 !/docs/ai_constellation.mmd
 !/docs/ai_master_dag.mmd
+!/docs/milestone5/
+!/docs/milestone5/**
 
 # Portable Grafana install (downloaded per-machine, ~200 MB) and its runtime
 # data. Dashboards and provisioning under bi/grafana/ stay tracked.

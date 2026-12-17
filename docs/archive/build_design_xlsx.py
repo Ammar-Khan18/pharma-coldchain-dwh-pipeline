@@ -24,8 +24,17 @@ from openpyxl.utils import get_column_letter
 REPO = Path(__file__).resolve().parents[1]
 DUCK = Path(os.environ.get("DUCKDB_DIR", str(REPO / "marts"))) / "sdi_mart.duckdb"
 OUT = REPO / "docs" / "phase1_sdi_design.xlsx"
-DSN = os.environ.get("IDA_PG_DSN",
-                     "host=localhost port=5432 dbname=ida_staging user=ida_user password=ida_pass")
+DSN = os.environ.get("IDA_PG_DSN")
+if not DSN:
+    _pw = os.environ.get("IDA_PG_PASSWORD")
+    if not _pw:
+        raise RuntimeError("Set IDA_PG_PASSWORD or IDA_PG_DSN; "
+                           "see config/pg_dsn.example.")
+    DSN = (f"host={os.environ.get('IDA_PG_HOST','localhost')} "
+           f"port={os.environ.get('IDA_PG_PORT','5432')} "
+           f"dbname={os.environ.get('IDA_PG_DB','ida_staging')} "
+           f"user={os.environ.get('IDA_PG_USER','ida_user')} "
+           f"password={_pw}")
 
 # ---- styles ----------------------------------------------------------------
 NAVY = "1F4E78"; BLUE = "2E75B6"; LIGHT = "D9E1F2"; GREEN = "C6E0B4"; GREY = "F2F2F2"

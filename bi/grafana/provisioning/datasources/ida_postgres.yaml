@@ -19,4 +19,7 @@ datasources:
       maxOpenConns: 5
       timeInterval: 5s
     secureJsonData:
-      password: bi_pass
+      # Grafana expands ${VAR} placeholders from its own process environment at
+      # provisioning time. Export IDA_BI_PASSWORD before starting Grafana (see
+      # config/pg_dsn.example); scripts/start_grafana.ps1 passes it through.
+      password: $IDA_BI_PASSWORD
